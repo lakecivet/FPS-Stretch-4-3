@@ -1,186 +1,159 @@
 # -*- coding: utf-8 -*-
 """
-生成 DisplaySwitch 的程序图标 icon.ico
---------------------------------------------------
-纯标准库实现（不依赖 Pillow）：
-  1) 用几何覆盖度算法在 256x256 上渲染一张 BGRA 位图，
-  2) 逐级盒式降采样得到 16/24/32/48/64/128/256，
-  3) 按 ICO 规范打包成 BMP(DIB) 条目。
-图形语义：蓝色圆角方块 + 白色水平双向箭头（表示"画面被拉伸"）。
+生成程序图标 src/icon.ico —— 四角星芒。
+
+设计要点：
+  大图（128/256）和小图（16/24/32）不是同一张缩下来的。
+  星芒的辉光缩到 16px 会糊成一团灰，所以小尺寸单独渲染：
+  星臂加粗、辉光压缩、对比度提高，保证 16px 下仍是一个锐利星形。
+
+用法: python tools/make_icon.py
+      python tools/make_icon.py preview     # 额外导出一张各尺寸对比图
 """
+import math
 import os
-import struct
+import sys
 
-# --------------------------------------------------------------------------
-# 配色
-# --------------------------------------------------------------------------
-BG_TOP = (0x4A, 0x8B, 0xF5)      # 顶部浅蓝
-BG_BOT = (0x1A, 0x3F, 0xA8)      # 底部深蓝
-FG     = (0xFF, 0xFF, 0xFF)      # 前景白
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
-RADIUS = 0.215                   # 圆角半径（归一化）
-SS     = 4                       # 每个像素的超采样边长
+S = 1024                       # 母版画布（4 倍超采样，最终最大只有 256）
+SIZES = [16, 24, 32, 48, 64, 128, 256]
 
-
-def in_rounded_rect(x, y, r):
-    """点 (x,y) 在归一化 [0,1]^2 的单位圆角方块内？"""
-    cx = min(max(x, r), 1.0 - r)
-    cy = min(max(y, r), 1.0 - r)
-    if x >= r and x <= 1.0 - r:
-        return 0.0 <= y <= 1.0
-    if y >= r and y <= 1.0 - r:
-        return 0.0 <= x <= 1.0
-    dx, dy = x - cx, y - cy
-    return (dx * dx + dy * dy) <= r * r
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_ICO = os.path.join(ROOT, 'src', 'icon.ico')
+OUT_PREVIEW = os.path.join(ROOT, 'icon-preview.png')
 
 
-def in_triangle(px, py, a, b, c):
-    def cross(o, p, q):
-        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
-    d1 = cross(a, b, (px, py))
-    d2 = cross(b, c, (px, py))
-    d3 = cross(c, a, (px, py))
-    neg = (d1 < 0) or (d2 < 0) or (d3 < 0)
-    pos = (d1 > 0) or (d2 > 0) or (d3 > 0)
-    return not (neg and pos)
+# ---------------------------------------------------------------------------
+# 基础件
+# ---------------------------------------------------------------------------
+def new_rgba():
+    return Image.new('RGBA', (S, S), (0, 0, 0, 0))
 
 
-# 水平双向箭头（归一化坐标）
-SHAFT_X0, SHAFT_X1 = 0.255, 0.745
-SHAFT_Y0, SHAFT_Y1 = 0.437, 0.563
-TIP_L, TIP_R = 0.150, 0.850
-HEAD_Y0, HEAD_Y1 = 0.285, 0.715
-HEAD_X_L, HEAD_X_R = 0.345, 0.655
-
-TRI_L = ((TIP_L, 0.5), (HEAD_X_L, HEAD_Y0), (HEAD_X_L, HEAD_Y1))
-TRI_R = ((TIP_R, 0.5), (HEAD_X_R, HEAD_Y0), (HEAD_X_R, HEAD_Y1))
+def p(v):
+    """0..1 归一化坐标 -> 像素"""
+    return int(v * S)
 
 
-def in_arrow(x, y):
-    if SHAFT_X0 <= x <= SHAFT_X1 and SHAFT_Y0 <= y <= SHAFT_Y1:
-        return True
-    if in_triangle(x, y, *TRI_L):
-        return True
-    if in_triangle(x, y, *TRI_R):
-        return True
-    return False
+def radial_spot(cx, cy, r, color, alpha=200):
+    """一团柔和的光斑（高斯糊出来的径向渐变）"""
+    layer = new_rgba()
+    ImageDraw.Draw(layer).ellipse([cx - r, cy - r, cx + r, cy + r],
+                                  fill=color + (alpha,))
+    return layer.filter(ImageFilter.GaussianBlur(r * 0.55))
 
 
-def render(size):
-    """返回 size*size 的 BGRA 字节串（top-down，未预乘）。"""
-    px = bytearray(size * size * 4)
-    inv = 1.0 / size
-    for j in range(size):
-        for i in range(size):
-            # 超采样累计
-            bg_cov = 0.0
-            fg_cov = 0.0
-            for sj in range(SS):
-                for si in range(SS):
-                    x = (i + (si + 0.5) / SS) * inv
-                    y = (j + (sj + 0.5) / SS) * inv
-                    if in_rounded_rect(x, y, RADIUS):
-                        bg_cov += 1.0
-                        if in_arrow(x, y):
-                            fg_cov += 1.0
-            n = SS * SS
-            bg_cov /= n
-            fg_cov /= n
-            if bg_cov <= 0.0001:
-                continue
-            # 背景渐变色（按纵向位置）
-            t = (j + 0.5) * inv
-            br = int(BG_TOP[0] + (BG_BOT[0] - BG_TOP[0]) * t)
-            bg = int(BG_TOP[1] + (BG_BOT[1] - BG_TOP[1]) * t)
-            bb = int(BG_TOP[2] + (BG_BOT[2] - BG_TOP[2]) * t)
-            # 混合前景
-            k = fg_cov / bg_cov if bg_cov > 0 else 0.0
-            r = int(br + (FG[0] - br) * k)
-            g = int(bg + (FG[1] - bg) * k)
-            b = int(bb + (FG[2] - bb) * k)
-            a = int(round(bg_cov * 255))
-            o = (j * size + i) * 4
-            px[o + 0] = max(0, min(255, b))   # B
-            px[o + 1] = max(0, min(255, g))   # G
-            px[o + 2] = max(0, min(255, r))   # R
-            px[o + 3] = a                     # A
-    return bytes(px)
+def bloom(layer, radius, passes=3):
+    """多级模糊叠出来的辉光"""
+    out = new_rgba()
+    for i in range(passes):
+        g = layer.filter(ImageFilter.GaussianBlur(radius * (1 + i * 1.6)))
+        g.putalpha(g.getchannel('A').point(lambda v: int(v * (0.75 ** i))))
+        out.alpha_composite(g)
+    out.alpha_composite(layer)
+    return out
 
 
-def make_dib(pixels, size):
-    """BGRA(top-down) -> ICO 里的 BMP(DIB) 数据块。"""
-    # BITMAPINFOHEADER：高度写两倍（XOR + AND）
-    header = struct.pack('<IiiHHIIiiII',
-                         40, size, size * 2, 1, 32, 0,
-                         size * size * 4, 0, 0, 0, 0)
-    # XOR 位图：DIB 是 bottom-up
-    rows = []
-    for j in range(size - 1, -1, -1):
-        rows.append(pixels[j * size * 4:(j + 1) * size * 4])
-    xor = b''.join(rows)
-    # AND 掩码：1bpp，每行补齐到 4 字节
-    and_row = ((size + 31) // 32) * 4
-    and_mask = b'\x00' * (and_row * size)
-    return header + xor + and_mask
+def finish(img, vignette=95, grain=5, radius=0.225):
+    """收尾：暗角 + 噪点 + 裁圆角。
+    ⚠ 少了裁圆角这步，导出的图标是方角的 —— 踩过一次。"""
+    img = img.convert('RGBA')
+    if vignette:
+        g = Image.radial_gradient('L').resize((S, S), Image.BICUBIC)
+        dark = new_rgba()
+        dark.putalpha(g.point(lambda v: int(v * vignette / 255)))
+        img = Image.alpha_composite(img, dark)
+    if grain:
+        n = Image.effect_noise((S, S), 24).convert('L')
+        ng = new_rgba()
+        ng.putalpha(n.point(lambda v: int(abs(v - 128) * grain / 128)))
+        img = Image.alpha_composite(img, ng)
+    m = Image.new('L', (S, S), 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, S - 1, S - 1],
+                                        radius=int(S * radius), fill=255)
+    img.putalpha(Image.composite(img.getchannel('A'),
+                                 Image.new('L', (S, S), 0), m))
+    return img
 
 
-def build_ico(path, sizes):
-    images = []
-    for s in sizes:
-        pixels = render(s)
-        data = make_dib(pixels, s)
-        images.append((s, data))
+# ---------------------------------------------------------------------------
+# 星芒
+# ---------------------------------------------------------------------------
+def star_master(arm=0.062, glow=0.022, radius_scale=1.0):
+    """按给定星臂粗细 / 辉光强度画一张母版"""
+    img = Image.new('RGBA', (S, S), (8, 8, 14, 255))
+    img.alpha_composite(radial_spot(p(0.5), p(0.5), p(0.8), (0x2A, 0x10, 0x5A), 235))
+    img.alpha_composite(radial_spot(p(0.5), p(0.5), p(0.32), (0x00, 0xB4, 0xFF), 120))
 
-    out = bytearray()
-    out += struct.pack('<HHH', 0, 1, len(images))
-    offset = 6 + 16 * len(images)
-    for s, data in images:
-        w = 0 if s >= 256 else s
-        h = 0 if s >= 256 else s
-        out += struct.pack('<BBBBHHII',
-                           w, h, 0, 0, 1, 32, len(data), offset)
-        offset += len(data)
-    for _, data in images:
-        out += data
+    cx = cy = S // 2
+    R = p(0.40 * radius_scale)
+    tips = []
+    for i in range(4):
+        a = math.pi / 2 * i
+        tips.append((cx + R * math.cos(a), cy + R * math.sin(a)))
 
-    with open(path, 'wb') as f:
-        f.write(bytes(out))
-    return len(out)
+    # 星尖之间用「往中心收」的控制点做出内凹，不然是菱形不是星芒
+    poly = []
+    for i, tip in enumerate(tips):
+        nxt = tips[(i + 1) % 4]
+        poly.append(tip)
+        mx, my = (tip[0] + nxt[0]) / 2, (tip[1] + nxt[1]) / 2
+        poly.append((mx * 0.30 + cx * 0.70, my * 0.30 + cy * 0.70))
+
+    layer = new_rgba()
+    ImageDraw.Draw(layer).polygon(poly, fill=(255, 255, 255, 250))
+    img.alpha_composite(bloom(layer, S * glow, 3))
+
+    core = new_rgba()
+    ImageDraw.Draw(core).ellipse([cx - p(0.05), cy - p(0.05),
+                                  cx + p(0.05), cy + p(0.05)],
+                                 fill=(0xBF, 0xF6, 0xFF, 255))
+    img.alpha_composite(bloom(core, S * 0.018, 2))
+    return finish(img)
 
 
-def write_png(path, pixels, size):
-    """把 BGRA(top-down) 写成 PNG，仅用于人工预览。"""
-    import zlib
-    raw = bytearray()
-    for j in range(size):
-        raw.append(0)                                  # filter type 0
-        row = pixels[j * size * 4:(j + 1) * size * 4]
-        for i in range(size):
-            o = i * 4
-            raw += bytes((row[o + 2], row[o + 1], row[o], row[o + 3]))
+def small_variant(size):
+    """小尺寸专用：星臂更粗、辉光更收、对比更高"""
+    im = star_master(arm=0.105, glow=0.010, radius_scale=0.94)
+    im = im.resize((size, size), Image.LANCZOS)
+    r, g, b, a = im.split()
+    im = ImageEnhance.Contrast(im.convert('RGB')).enhance(1.18).convert('RGBA')
+    im.putalpha(a)
+    return im
 
-    def chunk(tag, data):
-        c = struct.pack('>I', len(data)) + tag + data
-        return c + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-    png = b'\x89PNG\r\n\x1a\n'
-    png += chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0))
-    png += chunk(b'IDAT', zlib.compress(bytes(raw), 9))
-    png += chunk(b'IEND', b'')
-    with open(path, 'wb') as f:
-        f.write(png)
+def frames():
+    big = star_master()
+    out = []
+    for s in SIZES:
+        out.append(small_variant(s) if s <= 32 else big.resize((s, s), Image.LANCZOS))
+    return out
+
+
+def main():
+    ims = frames()
+    ims[-1].save(OUT_ICO, format='ICO', sizes=[(s, s) for s in SIZES],
+                 append_images=ims[:-1])
+    print('写出 %s  %d bytes' % (OUT_ICO, os.path.getsize(OUT_ICO)))
+
+    ims[-1].save(OUT_PREVIEW)
+    print('写出 %s' % OUT_PREVIEW)
+
+    if 'preview' in sys.argv:
+        pad = 16
+        W = sum(SIZES) + pad * (len(SIZES) + 1)
+        H = 200
+        sheet = Image.new('RGB', (W, H), (32, 34, 40))
+        x = pad
+        for s, im in zip(SIZES, ims):
+            sheet.paste(im, (x, (H - s) // 2), im)
+            x += s + pad
+        out = os.path.join(ROOT, 'build', 'icon_sizes.png')
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        sheet.resize((W * 2, H * 2), Image.LANCZOS).save(out)
+        print('写出 %s' % out)
 
 
 if __name__ == '__main__':
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(os.path.dirname(here), 'src')
-    os.makedirs(src, exist_ok=True)
-    dst = os.path.join(src, 'icon.ico')
-    n = build_ico(dst, [16, 24, 32, 48, 64, 128, 256])
-    print('icon.ico written: %s (%d bytes)' % (dst, n))
-
-    # 预览图（方便人工检查）
-    prev = os.path.join(os.path.dirname(here), 'icon-preview.png')
-    write_png(prev, render(256), 256)
-    write_png(os.path.join(os.path.dirname(here), 'icon-preview-32.png'), render(32), 32)
-    print('preview written: %s' % prev)
+    main()

@@ -9,8 +9,9 @@
 - `src/icon.ico` 含 16/24/32/48/64/128/256 七档。
   **小尺寸不是直接缩大图**：16/24/32 用另一套参数渲染（星臂加粗 70%、辉光压一半、
   对比度 +18%），否则缩到 16px 辉光会糊成一团灰。
-- 新增 `tools/icon_cool.py`（七版候选方案的生成脚本，改配色/形状都在这里）
-  和 `tools/make_icon_star.py`（导出多尺寸 ico）。
+- 图标生成合并成**一个脚本** `tools/make_icon.py`：改配色、改星形、加粗小尺寸，
+  全在这一个文件里，跑一遍就得到 `src/icon.ico` + `icon-preview.png`。
+  （`python tools/make_icon.py preview` 会额外导一张各尺寸对比图到 `build/`。）
 
 功能上和 v1.0.1 完全一致，只是图标变了。
 

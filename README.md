@@ -465,7 +465,11 @@ Y:/msys64/ucrt64/bin/g++.exe -std=c++17 -O2 -DUNICODE -D_UNICODE \
 > `undefined reference to WinMain`（因为入口是 `wWinMain`），而且 MinGW 有时
 > 不打印具体原因，只给一行 `collect2.exe: error: ld returned 1 exit status`，很难查。
 
-图标缺失时用 `python tools/make_icon.py` 重新生成（纯标准库，不需要 Pillow）。
+图标缺失时用 `python tools/make_icon.py` 重新生成。
+
+这个脚本用 **Pillow**（`pip install pillow`）画图，是整个项目里唯一需要额外装包的地方 ——
+程序本身仍然零依赖，只有改图标才用得到它。`python tools/make_icon.py preview`
+会额外导一张各尺寸对比图，方便确认 16px 下还能不能看。
 
 ### 显示配置诊断工具 `tools/probe_ccd.cpp`
 

@@ -227,7 +227,7 @@ DisplaySwitchCLI.exe list
 | `tools/click_test.py` | 点指定控件 ID 并对比前后像素，验证"点了有没有反应" |
 | `tools/ui_check.py` | 一条命令里拉起程序 → 截图 → 点菜单/切列表/缩窗 → 退出 |
 | `tools/make_icons.py` | 重新生成界面小图标（`src/icons/*.bin`） |
-| `tools/make_icon.py` | 重新生成程序图标 `icon.ico` |
+| `tools/make_icon.py` | 重新生成程序图标 `icon.ico`（用 Pillow） |
 | `tools/pngtool.py` | 读像素、裁剪、放大，核对界面细节用 |
 
 `ui_check.py` 之所以必须"一条命令跑完"，是因为分隔符结束后子进程会被回收，
