@@ -114,9 +114,13 @@ D:\DisplaySwitch\
 ├─ run-emergency.bat          紧急恢复
 ├─ make-desktop-shortcut.bat  创建桌面快捷方式
 ├─ tools\
+│   ├─ probe_ccd.cpp          CCD 探针（只校验不改设置，排查显示问题先跑它）
+│   ├─ ui_check.py            拉起程序 + 截图 + 点控件，一条命令验完界面
+│   ├─ click_test.py          点指定控件并比对像素，验证"点了有没有反应"
+│   ├─ shot_gui.py            只截本程序的窗口
+│   ├─ screenshot.py          截任意窗口 / 全屏
 │   ├─ make_icon.py           生成程序图标
-│   ├─ screenshot.py          截屏（排查界面用）
-│   └─ pngtool.py             截图放大/取色
+│   └─ pngtool.py             截图放大 / 取色
 └─ src\
     ├─ core.h / core.cpp      核心：显示配置 / 分辨率 / 监视器设备
     ├─ main_gui.cpp           图形界面前端
@@ -127,6 +131,10 @@ D:\DisplaySwitch\
     ├─ version.h              版本号（改这里，两个 exe 一起变）
     └─ icon.ico               程序图标
 ```
+
+> **克隆源码仓库的话**，上面两个 `.exe` 和 `build\` 目录不会有 —— 二进制统一放在
+> [Releases](https://github.com/lakecivet/FPS-Stretch-4-3/releases/latest)，
+> 或者自己跑一遍 `build.bat` 编出来。
 
 ---
 
