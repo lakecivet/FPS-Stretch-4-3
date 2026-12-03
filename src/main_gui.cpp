@@ -141,6 +141,7 @@ enum {
     IDC_SET_DEL_DAILY,
     IDC_SET_UP_DAILY,
     IDC_SET_DOWN_DAILY,
+    IDC_SET_CHK_EXTERNAL,
     IDC_SET_APPLY,
     IDC_SET_CLOSE
 };
@@ -148,7 +149,6 @@ enum {
 #define WM_APP_LOG    (WM_APP + 1)   // wParam=0, lParam=std::wstring*
 #define WM_APP_DONE   (WM_APP + 2)   // wParam=退出码
 #define WM_APP_TRAY   (WM_APP + 4)
-#define HOTKEY_ID     0x5150
 
 // 托盘菜单
 enum { IDM_SHOW = 2001, IDM_TOGGLE = 2002, IDM_EXIT = 2003, IDM_ABOUT = 2004,
@@ -156,7 +156,9 @@ enum { IDM_SHOW = 2001, IDM_TOGGLE = 2002, IDM_EXIT = 2003, IDM_ABOUT = 2004,
        IDM_M_SETTINGS };
 
 // 按钮档位
-enum BtnKind { BK_PRIMARY = 0, BK_NORMAL, BK_DANGER, BK_CHECK };
+// BK_GHOST = 完全透明，只有悬停/按下时才浮出一层极淡的底。
+// 用在横幅里的「菜单」上：横幅本身是透明的，再压一块深色方块会像贴了张黑纸。
+enum BtnKind { BK_PRIMARY = 0, BK_NORMAL, BK_DANGER, BK_CHECK, BK_GHOST };
 
 // ---------------------------------------------------------------------------
 // 全局状态
@@ -181,9 +183,8 @@ static HWND hBtnToggle = nullptr, hBtnDailyBack = nullptr, hBtnMenu = nullptr,
             hBtnSettings = nullptr, hBtnClearLog = nullptr, hBtnCopyLog = nullptr;
 static HWND hLvDisp = nullptr, hLvMon = nullptr;
 static HWND hLbStretch = nullptr, hLbDaily = nullptr;      // 偏好列表（自绘）
-static HWND hEditHotkey = nullptr;
 static HWND hLblDisp = nullptr, hLblMon = nullptr, hLblStretch = nullptr,
-            hLblDaily = nullptr, hLblHot = nullptr;
+            hLblDaily = nullptr;
 static HWND hLog = nullptr;      // 属于「运行日志」窗口，主窗口里没有日志框
 
 // 自绘复选框的勾选状态（BS_OWNERDRAW 不维护状态，只能自己记）
@@ -211,7 +212,6 @@ static int FIELD_R = 6;     // 输入框 / 列表圆角
 
 static NOTIFYICONDATAW g_nid{};
 static bool g_trayAdded = false;
-static UINT g_hotMods = 0, g_hotVk = 0;
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -290,13 +290,87 @@ static void FillRoundRect(HDC dc, const RECT& rc, int r, COLORREF fill)
 
 static void StrokeRoundRect(HDC dc, const RECT& rc, int r, COLORREF line, int width = 1)
 {
-    HPEN pen = CreatePen(PS_SOLID, width, line);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, r * 2, r * 2);
-    SelectObject(dc, oldBr);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || width <= 0) return;
+
+    int maxr = (w < h ? w : h) / 2;
+    if (r > maxr) r = maxr;
+    if (r < 2) {                       // 半径太小，退化成直角框
+        HBRUSH br = CreateSolidBrush(line);
+        FrameRect(dc, &rc, br);
+        DeleteObject(br);
+        return;
+    }
+
+    // 四条直边：本来就是直的，FillRect 就够，不需要抗锯齿
+    // 直边往圆角里各多探 1px：圆弧是从直边端点上长出来的，
+    // 不重叠的话交界处会留一个 1px 的缺口（看着像断了一截）。
+    HBRUSH br = CreateSolidBrush(line);
+    RECT t{ rc.left + r - 1, rc.top, rc.right - r + 1, rc.top + width };
+    RECT b{ rc.left + r - 1, rc.bottom - width, rc.right - r + 1, rc.bottom };
+    RECT l{ rc.left, rc.top + r - 1, rc.left + width, rc.bottom - r + 1 };
+    RECT g{ rc.right - width, rc.top + r - 1, rc.right, rc.bottom - r + 1 };
+    FillRect(dc, &t, br);
+    FillRect(dc, &b, br);
+    FillRect(dc, &l, br);
+    FillRect(dc, &g, br);
+    DeleteObject(br);
+
+    // 四个角：GDI 的 RoundRect 画出来是硬阶梯（150% DPI 下肉眼能看见台阶），
+    // 这里逐像素算「到圆弧的距离」当覆盖率，再用 AlphaBlend 叠上去。
+    const int halfW = width / 2;
+    const float half = width / 2.0f;
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = r;
+    bi.bmiHeader.biHeight      = -r;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) { if (dib) DeleteObject(dib); DeleteDC(mem); return; }
+    HGDIOBJ oldBmp = SelectObject(mem, dib);
+
+    const float cr = (float)GetRValue(line);
+    const float cg = (float)GetGValue(line);
+    const float cb = (float)GetBValue(line);
+
+    // 四个角：圆心（窗口坐标）、区域左上角（窗口坐标）
+    const int cx[4] = { rc.left + r, rc.right - r, rc.left + r, rc.right - r };
+    const int cy[4] = { rc.top + r,  rc.top + r,     rc.bottom - r, rc.bottom - r };
+    const int bx[4] = { rc.left,     rc.right - r,   rc.left,      rc.right - r };
+    const int by[4] = { rc.top,      rc.top,         rc.bottom - r, rc.bottom - r };
+
+    BYTE* dst = (BYTE*)bits;
+    for (int k = 0; k < 4; ++k) {
+        for (int y = 0; y < r; ++y) {
+            for (int x = 0; x < r; ++x) {
+                float px = (float)(bx[k] + x) + 0.5f - (float)cx[k];
+                float py = (float)(by[k] + y) + 0.5f - (float)cy[k];
+                float d  = sqrtf(px * px + py * py);          // 到圆心距离
+                float cov = half + 0.5f - fabsf(d - (float)r);
+                if (cov < 0.0f) cov = 0.0f;
+                if (cov > 1.0f) cov = 1.0f;
+                unsigned a = (unsigned)(cov * 255.0f);
+                BYTE* o = dst + ((size_t)y * r + x) * 4;
+                o[0] = (BYTE)(cb * a / 255.0f);
+                o[1] = (BYTE)(cg * a / 255.0f);
+                o[2] = (BYTE)(cr * a / 255.0f);
+                o[3] = (BYTE)a;
+            }
+        }
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        AlphaBlend(dc, bx[k], by[k], r, r, mem, 0, 0, r, r, bf);
+    }
+    (void)halfW;
+
+    SelectObject(mem, oldBmp);
+    DeleteObject(dib);
+    DeleteDC(mem);
 }
 
 static void DrawTextAt(HDC dc, const std::wstring& s, RECT rc, HFONT f,
@@ -317,7 +391,8 @@ static void DrawTextAt(HDC dc, const std::wstring& s, RECT rc, HFONT f,
 //   就会露出一个方块，所以整窗画完要存一份快照给自绘控件当底。
 // ---------------------------------------------------------------------------
 #define IDR_WALLPAPER  101
-#define SCRIM_ALPHA    202      // 0..255，越大照片越暗（卡片透明后要靠它保文字对比度）
+#define SCRIM_ALPHA    216      // 0..255，越大照片越暗（卡片透明后要靠它保文字对比度）
+                                //   202 是卡片还铺底时的值；现在标签也透出壁纸了，再压深一点
 // 卡片纯透明：面板只剩 1px 描边 + 顶边光，照片直接透过来。
 // 文字就压在照片上了，所以压暗层（SCRIM_ALPHA）要够狠。
 #define ALPHA_CARD     0
@@ -482,7 +557,7 @@ static HWND g_hoverBtn = nullptr;   // 当前鼠标悬停的按钮（用于悬�
 //   源图是纯白 + alpha，画的时候用目标颜色乘 alpha 着色，所以一套图能用所有配色。
 //   格式：4B 宽 + 4B 高（小端）+ w*h*4B BGRA，由 tools/make_icons.py 生成。
 // ---------------------------------------------------------------------------
-enum { IC_EXPAND = 0, IC_MONITOR, IC_SLIDERS, IC_COUNT };
+enum { IC_EXPAND = 0, IC_MONITOR, IC_SLIDERS, IC_MENU, IC_COUNT };
 #define IDR_ICON_BASE 201
 
 struct IconImg { int w = 0; int h = 0; std::vector<BYTE> px; };
@@ -513,6 +588,7 @@ static int IconOf(HWND h)
     if (h == hBtnToggle)    return IC_EXPAND;
     if (h == hBtnDailyBack) return IC_MONITOR;
     if (h == hBtnSettings)  return IC_SLIDERS;
+    if (h == hBtnMenu)      return IC_MENU;
     return -1;
 }
 
@@ -709,6 +785,14 @@ static void DrawButton(const DRAWITEMSTRUCT* dis)
         BlendRoundRect(dc, r, radius, bg, pressed ? 235 : (hover ? 215 : 190));
         StrokeRoundRect(dc, r, radius, line);
         DrawTextAt(dc, text, rc, g_fUI, tx, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (kind == BK_GHOST) {
+        // 平时一点底色都不画，完全让壁纸透出来
+        COLORREF tx = disabled ? COL_BTN_DIS_TX : (hover ? COL_TEXT : COL_SUBTEXT);
+        if (!disabled && (hover || pressed)) {
+            BlendRoundRect(dc, r, radius, COL_BTN_BG, pressed ? 170 : 120);
+        }
+        paintIcon(tx);
+        DrawBtnText(dc, text, trc, tx, COL_SUBTEXT, talign);
     } else {
         COLORREF bg = COL_BTN_BG, line = COL_BTN_LINE, tx = COL_TEXT;
         if (disabled)     { bg = COL_BTN_DIS_BG; tx = COL_BTN_DIS_TX; line = COL_BTN_LINE; }
@@ -756,6 +840,23 @@ static LRESULT CALLBACK ButtonSubclass(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+// 表格 / 列表的「底」：不铺颜色，改成把窗口快照里对应的那块贴上来。
+// 卡片是透明的，这样单元格后面就是壁纸本身，和卡片其它地方连成一片；
+// 拿不到快照（比如偏好设置窗口里的列表）才退回纯色底。
+static void PaintCellBackdrop(HDC dc, HWND h, const RECT& rc)
+{
+    int w = rc.right - rc.left, hgt = rc.bottom - rc.top;
+    if (w <= 0 || hgt <= 0) return;
+    if (g_backDC && GetParent(h) == g_hwnd) {
+        POINT pt{ rc.left, rc.top };
+        MapWindowPoints(h, g_hwnd, &pt, 1);
+        if (BitBlt(dc, rc.left, rc.top, w, hgt, g_backDC, pt.x, pt.y, SRCCOPY)) return;
+    }
+    HBRUSH br = CreateSolidBrush(COL_BG);
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
+}
+
 // 「可用分辨率」列表是自绘的（LBS_OWNERDRAWFIXED）：
 //   系统默认选中态是一条亮色长条，在近黑底上像块白灯管。
 //   改成深蓝底 + 左边一道强调竖线，克制得多。
@@ -766,11 +867,10 @@ static void DrawModeItem(const DRAWITEMSTRUCT* dis)
     RECT rc = dis->rcItem;
     bool sel = (dis->itemState & ODS_SELECTED) != 0;
 
-    HBRUSH br = CreateSolidBrush(sel ? COL_SEL_ROW : COL_LIST_BG);
-    FillRect(dc, &rc, br);
-    DeleteObject(br);
+    PaintCellBackdrop(dc, dis->hwndItem, rc);
 
     if (sel) {
+        BlendRoundRect(dc, rc, Sc(4), COL_SEL_ROW, 150);
         RECT bar{ rc.left + Sc(3), rc.top + Sc(4), rc.left + Sc(5), rc.bottom - Sc(4) };
         HBRUSH b = CreateSolidBrush(COL_ACCENT);
         FillRect(dc, &bar, b);
@@ -784,6 +884,15 @@ static void DrawModeItem(const DRAWITEMSTRUCT* dis)
     tr.right -= Sc(4);
     DrawTextAt(dc, buf, tr, g_fUI, COL_TEXT,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+// 表头（Header）自己会用主题色刷一遍底，表头透明的画法就废了。
+// 这里只做一件事：把 WM_ERASEBKGND 吃掉，让它别刷，底下父窗口画的壁纸就能透上来。
+static LRESULT CALLBACK HeaderNoErase(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                      UINT_PTR, DWORD_PTR)
+{
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefSubclassProc(h, msg, wp, lp);
 }
 
 // ListView 交替行色 + 扁平表头（让表格不那么"重"）
@@ -809,12 +918,9 @@ static LRESULT CALLBACK ListSubclass(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                 HDC dc = cd->nmcd.hdc;
                 int i = (int)cd->nmcd.dwItemSpec;
                 RECT rr = cd->nmcd.rc;
-                bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
-                COLORREF bg = sel ? COL_SEL_ROW
-                                  : (((i % 2) == 0) ? COL_ROW_ALT : COL_LIST_BG);
-                HBRUSH br = CreateSolidBrush(bg);
-                FillRect(dc, &rr, br);
-                DeleteObject(br);
+                // 透明底：什么都不画，DC 里本来就是父窗口画好的壁纸。
+                // 这两张表是只读信息，选中也没有意义，所以连选中色都不画。
+                (void)rr;
 
                 HWND hdr = (HWND)SendMessageW(h, LVM_GETHEADER, 0, 0);
                 int ncol = hdr ? Header_GetItemCount(hdr) : 0;
@@ -849,9 +955,12 @@ static LRESULT CALLBACK ListSubclass(HWND h, UINT msg, WPARAM wp, LPARAM lp,
             case CDDS_PREPAINT: {
                 RECT rc;
                 GetClientRect((HWND)hdrRef, &rc);
-                HBRUSH br = CreateSolidBrush(COL_HDR_BG);
-                FillRect(cd->hdc, &rc, br);
-                DeleteObject(br);
+                // 表头是主题绘制的，连 WM_ERASEBKGND 都拦不住它自己刷底，
+                // 所以这里主动把窗口快照里对应的那块贴上去，等于「手动透明」。
+                PaintCellBackdrop(cd->hdc, h, rc);
+                // 再压一层极淡的暗色：完全透明的话表头和数据区糊在一起，整张表看着"飘"。
+                // 表头每一格是 SKIPDEFAULT（只画文字），所以这层暗色能一直留着。
+                BlendRoundRect(cd->hdc, rc, Sc(2), RGB(0, 0, 0), 40);
                 // 底部一条分隔线
                 HPEN pen = CreatePen(PS_SOLID, 1, COL_CARD_LINE);
                 HGDIOBJ op = SelectObject(cd->hdc, pen);
@@ -873,9 +982,7 @@ static LRESULT CALLBACK ListSubclass(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                         GetClientRect((HWND)hdrRef, &hc);
                         if (lr.right < hc.right) {
                             RECT strip{ lr.right, hc.top, hc.right, hc.bottom };
-                            HBRUSH br = CreateSolidBrush(COL_HDR_BG);
-                            FillRect(cd->hdc, &strip, br);
-                            DeleteObject(br);
+                            (void)strip;
                         }
                     }
                 }
@@ -886,9 +993,6 @@ static LRESULT CALLBACK ListSubclass(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                 // 只在 PREPAINT 铺底会被盖掉。所以这里返回 CDRF_SKIPDEFAULT 完全接管：
                 // 底色、分隔线、文字全部自己画。
                 RECT ir = cd->rc;
-                HBRUSH br = CreateSolidBrush(COL_HDR_BG);
-                FillRect(cd->hdc, &ir, br);
-                DeleteObject(br);
                 // 列之间一条细分隔线
                 HPEN pen = CreatePen(PS_SOLID, 1, COL_LINE);
                 HGDIOBJ op = SelectObject(cd->hdc, pen);
@@ -975,81 +1079,18 @@ static void GuiSink(const std::wstring& line, void* /*user*/)
 // ---------------------------------------------------------------------------
 // 热键字符串解析："Ctrl+Alt+S" -> MOD_CONTROL|MOD_ALT, 'S'
 // ---------------------------------------------------------------------------
-static UINT KeyNameToVk(std::wstring k)
-{
-    k = LowerW(k);
-    if (k.size() == 1) {
-        wchar_t c = k[0];
-        if (c >= L'a' && c <= L'z') return (UINT)(towupper(c));
-        if (c >= L'0' && c <= L'9') return (UINT)c;
-        return 0;
-    }
-    if (k.size() >= 2 && k[0] == L'f') {
-        int n = _wtoi(k.c_str() + 1);
-        if (n >= 1 && n <= 24) return VK_F1 + (UINT)(n - 1);
-    }
-    if (k == L"space")  return VK_SPACE;
-    if (k == L"tab")    return VK_TAB;
-    if (k == L"enter")  return VK_RETURN;
-    if (k == L"home")   return VK_HOME;
-    if (k == L"end")    return VK_END;
-    return 0;
-}
-
-static bool ParseHotkey(std::wstring s, UINT& mods, UINT& vk)
-{
-    mods = 0; vk = 0;
-    if (s.empty()) return false;
-    size_t start = 0;
-    while (true) {
-        size_t p = s.find(L'+', start);
-        std::wstring part = TrimW(s.substr(start, p == std::wstring::npos ? std::wstring::npos : p - start));
-        std::wstring lp = LowerW(part);
-        if (!part.empty()) {
-            if      (lp == L"ctrl" || lp == L"control") mods |= MOD_CONTROL;
-            else if (lp == L"alt")                      mods |= MOD_ALT;
-            else if (lp == L"shift")                    mods |= MOD_SHIFT;
-            else if (lp == L"win")                      mods |= MOD_WIN;
-            else { UINT v = KeyNameToVk(part); if (v) vk = v; }
-        }
-        if (p == std::wstring::npos) break;
-        start = p + 1;
-    }
-    return vk != 0;
-}
-
-static void RegisterGlobalHotkey()
-{
-    UnregisterHotKey(g_hwnd, HOTKEY_ID);
-    g_hotMods = 0; g_hotVk = 0;
-    if (g_autoExit) return;                    // 提权子进程不抢热键
-    if (g_cfg.hotkey.empty()) return;
-    UINT mods = 0, vk = 0;
-    if (!ParseHotkey(g_cfg.hotkey, mods, vk)) {
-        AppendLogLine(L"[i] 热键格式无法识别，已跳过：" + g_cfg.hotkey + L"（示例：Ctrl+Alt+S）");
-        return;
-    }
-    if (RegisterHotKey(g_hwnd, HOTKEY_ID, mods | MOD_NOREPEAT, vk)) {
-        g_hotMods = mods; g_hotVk = vk;
-        AppendLogLine(L"[i] 全局热键已注册：" + g_cfg.hotkey);
-    } else {
-        AppendLogLine(L"[!] 全局热键注册失败（可能被其它程序占用）：" + g_cfg.hotkey);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 控件文字 / 状态同步
 // ---------------------------------------------------------------------------
 static void SyncCfgFromUI()
 {
-    // 拉伸/日常分辨率不再从输入框读：界面只选「偏好」，值在选中的那一刻就写进 g_cfg 了。
-    // 这里只同步还在主界面上、以及设置窗口里的开关项。
-    if (hEditHotkey) g_cfg.hotkey = TrimW(GetWndText(hEditHotkey));
+    // 界面上的输入框已经全部撤掉了（分辨率走偏好、热键整个功能已删除），
+    // 这里留个空实现：以后加新控件再往这儿补。
 }
 
 static void SyncUIToCfg()
 {
-    if (hEditHotkey) SetWndText(hEditHotkey, g_cfg.hotkey);
+    // 同上：目前没有需要从配置回填到界面的输入框
 }
 
 static void SetBusy(bool busy)
@@ -1122,6 +1163,7 @@ static void FillMonitors()
 }
 
 static void SyncModeScroll();   // 实现在 Layout 前面，这里先声明（FillModes 要用）
+static void RoundCorners(HWND ctl);   // 同上：Layout 里要用，实现在下面
 
 // 把 "1280x882" 解析成宽高（也容忍 "1280*882" / "1280 x 882" / 带 @刷新率 的写法）
 static bool ParsePreset(const std::wstring& s, UINT32& w, UINT32& h, UINT32& hz)
@@ -1439,9 +1481,7 @@ static void Layout()
                rBan.right - rBan.left - dotPad - PAD, Sc(34), TRUE);
     MoveWindow(hBannerSub, rBan.left + dotPad, rBan.top + Sc(48),
                rBan.right - rBan.left - dotPad - PAD, Sc(20), TRUE);
-    // 「菜单」放横幅右上角：主界面不再有工具条，杂项从这儿进
-    int menuW = Sc(62);
-    MoveWindow(hBtnMenu, rBan.right - PAD - menuW, rBan.top + Sc(20), menuW, Sc(28), TRUE);
+    // 菜单按钮挪到右卡「编辑偏好…」旁边了 —— 横幅只留状态文字，保持通透
 
     // ---------------- 2. 操作卡片 ----------------
     // 只有两个按钮，各占一半：点哪个就弹哪个的分辨率选择
@@ -1561,14 +1601,24 @@ static void Layout()
     MoveWindow(hLblDaily, ix, dy, iw, labelH, TRUE);
     MoveWindow(hLbDaily,  ix, dy + labelH + gap, iw, ldH, TRUE);
 
+    // 底部动作行：编辑偏好 + 菜单，并排放（菜单窄一点，它是入口不是操作）
     int by = dy + labelH + gap + ldH + Sc(12);
-    MoveWindow(hBtnSettings, ix, by, iw, btnH, TRUE);
+    int menuW = Sc(76);
+    int setW = iw - menuW - Sc(8);
+    if (setW < Sc(120)) { setW = iw - Sc(8); menuW = 0; }
+    MoveWindow(hBtnSettings, ix, by, setW, btnH, TRUE);
+    if (menuW > 0)
+        MoveWindow(hBtnMenu, ix + setW + Sc(8), by, menuW, btnH, TRUE);
 
-    int hy = by + btnH + Sc(12);
-    MoveWindow(hLblHot,      ix, hy, iw, labelH, TRUE);
-    MoveWindow(hEditHotkey,  ix, hy + labelH + gap, iw, inputH, TRUE);
+    // 再往下整块留白 —— 以后加新功能就往这儿放
 
     SizeColumns();
+
+    // 系统控件不会自己画圆角，位置都定好之后统一裁一次
+    RoundCorners(hLvDisp);
+    RoundCorners(hLvMon);
+    RoundCorners(hLbStretch);
+    RoundCorners(hLbDaily);
 }
 
 static void AddColumns(HWND lv, const std::vector<std::pair<const wchar_t*, int>>& cols)
@@ -1601,6 +1651,20 @@ static void SizeColumns()
     sum = 0; for (int v : mw) sum += v;
     for (int i = 0; i < 6; ++i)
         ListView_SetColumnWidth(hLvMon, i, (int)((long long)w * mw[i] / sum));
+
+    // 最后一列补到右边缘：表头在「最后一列右边」的那条空白带是控件按主题色自己刷的
+    // （白色），表头透明以后会露出一块白斑。把列铺满就从根上没有了。
+    GetClientRect(hLvDisp, &rc);
+    int total = 0;
+    for (int i = 0; i < 8; ++i) total += ListView_GetColumnWidth(hLvDisp, i);
+    if (rc.right > total) ListView_SetColumnWidth(hLvDisp, 7,
+        ListView_GetColumnWidth(hLvDisp, 7) + (rc.right - total));
+
+    GetClientRect(hLvMon, &rc);
+    total = 0;
+    for (int i = 0; i < 6; ++i) total += ListView_GetColumnWidth(hLvMon, i);
+    if (rc.right > total) ListView_SetColumnWidth(hLvMon, 5,
+        ListView_GetColumnWidth(hLvMon, 5) + (rc.right - total));
 }
 
 // ---------------------------------------------------------------------------
@@ -1646,10 +1710,13 @@ static void CreateControls()
     hLvDisp = CreateWindowExW(0, WC_LISTVIEWW, L"",
                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                               0, 0, 10, 10, g_hwnd, (HMENU)(INT_PTR)IDC_LV_DISP, g_inst, nullptr);
+    // ⚠ 这里不能开 LVS_EX_DOUBLEBUFFER：双缓冲是画在离屏位图上的，
+    //   而我们为了「透出壁纸」故意不铺底色，离屏位图里就是未初始化的垃圾，
+    //   合成上来就是一片雪花。关掉后直接画到窗口 DC，DC 里已经是父窗口画好的背景。
     ListView_SetExtendedListViewStyle(hLvDisp,
-        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-    ListView_SetBkColor(hLvDisp, COL_LIST_BG);
-    ListView_SetTextBkColor(hLvDisp, COL_LIST_BG);
+        LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP);
+    ListView_SetBkColor(hLvDisp, CLR_NONE);
+    ListView_SetTextBkColor(hLvDisp, CLR_NONE);
     ListView_SetTextColor(hLvDisp, COL_TEXT);
     AddColumns(hLvDisp, { {L"#", 30}, {L"状态", 54}, {L"接口", 84}, {L"GDI 名", 104},
                           {L"分辨率", 128}, {L"位置", 72}, {L"显示器名", 146}, {L"内置", 42} });
@@ -1658,9 +1725,9 @@ static void CreateControls()
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                              0, 0, 10, 10, g_hwnd, (HMENU)(INT_PTR)IDC_LV_MON, g_inst, nullptr);
     ListView_SetExtendedListViewStyle(hLvMon,
-        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-    ListView_SetBkColor(hLvMon, COL_LIST_BG);
-    ListView_SetTextBkColor(hLvMon, COL_LIST_BG);
+        LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP);
+    ListView_SetBkColor(hLvMon, CLR_NONE);
+    ListView_SetTextBkColor(hLvMon, CLR_NONE);
     ListView_SetTextColor(hLvMon, COL_TEXT);
     AddColumns(hLvMon, { {L"状态", 62}, {L"硬件 ID", 130}, {L"描述", 158},
                          {L"实例 ID", 300}, {L"可禁用", 56}, {L"问题码", 56} });
@@ -1677,14 +1744,9 @@ static void CreateControls()
     SendMessageW(hLbStretch, LB_SETITEMHEIGHT, 0, Sc(22));
     SendMessageW(hLbDaily,   LB_SETITEMHEIGHT, 0, Sc(22));
 
-    hEditHotkey = CreateWindowExW(0, L"EDIT", L"",
-                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                  0, 0, 10, 10, g_hwnd, (HMENU)(INT_PTR)IDC_EDIT_HOTKEY, g_inst, nullptr);
-
     // 日志框和它的两个按钮属于「运行日志」窗口，在 CreateLogWindow() 里建
     // 5 个行为开关搬进「偏好设置」窗口了，主界面不再有复选框
 
-    hLblHot = MakeStatic(L"全局热键", SS_LEFT);
 
     // 给所有自绘按钮装悬停跟踪
     HWND btns[] = { hBtnMenu, hBtnToggle, hBtnDailyBack, hBtnSettings };
@@ -1694,13 +1756,16 @@ static void CreateControls()
     HWND hdr2 = (HWND)SendMessageW(hLvMon, LVM_GETHEADER, 0, 0);
     SetWindowSubclass(hLvDisp, ListSubclass, 1, (DWORD_PTR)hdr1);
     SetWindowSubclass(hLvMon, ListSubclass, 2, (DWORD_PTR)hdr2);
+    // 表头也要单独关擦除，否则它是黑的（或白的，看主题），和透明表身接不上
+    if (hdr1) SetWindowSubclass(hdr1, HeaderNoErase, 3, 0);
+    if (hdr2) SetWindowSubclass(hdr2, HeaderNoErase, 4, 0);
 }
 
 static void FontAll()
 {
     HWND lists[] = { hBtnMenu, hBtnToggle, hBtnDailyBack, hBtnSettings,
-                     hLvDisp, hLvMon, hLbStretch, hLbDaily, hEditHotkey,
-                     hLblDisp, hLblMon, hLblStretch, hLblDaily, hLblHot };
+                     hLvDisp, hLvMon, hLbStretch, hLbDaily,
+                     hLblDisp, hLblMon, hLblStretch, hLblDaily };
     for (HWND h : lists) ApplyFont(h, g_fUI);
     // 全界面只有四级字阶：14 横幅主标题 / 11 卡片标题·主按钮 / 9 正文 / 9 次要（同号靠颜色分层）
     ApplyFont(hBannerTitle, g_fBig);
@@ -1716,6 +1781,24 @@ static void FontAll()
 // 给系统控件（输入框 / 列表框 / 日志框）在卡片上描一圈细边。
 // 这些控件本身没有边框，深色下会和卡片糊成一片；描边画在控件外侧 1px，
 // 控件自己绘制时不会把它盖掉。
+// 把系统控件（表格 / 列表 / 输入框 / 日志框）裁成圆角。
+//   SetWindowRgn 的坐标是相对控件自身左上角的窗口坐标，所以从 (0,0) 起算；
+//   半径必须和外层 StrokeRoundRect 的 FIELD_R 一致，否则填充和描边会错开。
+//   原生控件不会自己画圆角，只能靠 region 裁——代价是边缘没有抗锯齿，
+//   半径只有 6 个逻辑像素，看不出来。
+static void RoundCorners(HWND ctl)
+{
+    if (!ctl || !IsWindowVisible(ctl)) return;
+    RECT rc;
+    GetWindowRect(ctl, &rc);
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+    // +1 是因为 CreateRoundRectRgn 的 right/bottom 是开区间
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, FIELD_R * 2, FIELD_R * 2);
+    if (!rgn) return;
+    if (!SetWindowRgn(ctl, rgn, TRUE)) DeleteObject(rgn);   // 失败时 region 还归我们
+}
+
 static void StrokeFieldBorder(HDC dc, HWND ctl)
 {
     if (!ctl || !IsWindowVisible(ctl)) return;
@@ -1723,7 +1806,9 @@ static void StrokeFieldBorder(HDC dc, HWND ctl)
     GetWindowRect(ctl, &r);
     MapWindowPoints(HWND_DESKTOP, g_hwnd, (POINT*)&r, 2);
     InflateRect(&r, Sc(1), Sc(1));
-    StrokeRoundRect(dc, r, FIELD_R, COL_INPUT_LINE);
+    // 控件现在没有底色（直接压在壁纸上），原来那档 #26282A 基本看不见，
+    // 提亮到卡片描边这个量级，表格才有个"范围"
+    StrokeRoundRect(dc, r, FIELD_R, COL_CARD_LINE);
 }
 
 static void PaintCards(HWND hwnd, HDC dc)
@@ -1777,7 +1862,7 @@ static void PaintCards(HWND hwnd, HDC dc)
     }
 
     // 系统控件的细描边（画在控件外侧，卡片底上留出一圈轮廓）
-    HWND fields[] = { hEditHotkey, hLbStretch, hLbDaily, hLog, hLvDisp, hLvMon };
+    HWND fields[] = { hLbStretch, hLbDaily, hLog, hLvDisp, hLvMon };
     for (HWND f : fields) StrokeFieldBorder(dc, f);
 }
 
@@ -1824,6 +1909,7 @@ static void LogLayout(HWND h)
     MoveWindow(hLog, M, M, editW, editH, TRUE);
     MoveWindow(hBtnClearLog, rc.right - M - btnW, M, btnW, Sc(28), TRUE);
     MoveWindow(hBtnCopyLog,  rc.right - M - btnW, M + Sc(34), btnW, Sc(28), TRUE);
+    RoundCorners(hLog);
 }
 
 static LRESULT CALLBACK LogWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -1986,7 +2072,7 @@ static void ShowAbout()
 static bool IsFieldLabel(HWND h)
 {
     return h == hLblDisp || h == hLblMon || h == hLblStretch ||
-           h == hLblDaily || h == hLblHot;
+           h == hLblDaily;
 }
 // ---------------------------------------------------------------------------
 // 偏好设置窗口
@@ -1999,7 +2085,7 @@ static HWND hSetLbS = nullptr, hSetLbD = nullptr;
 static HWND hSetEditS = nullptr, hSetEditD = nullptr;
 static HWND hSetAddS = nullptr, hSetDelS = nullptr, hSetUpS = nullptr, hSetDnS = nullptr;
 static HWND hSetAddD = nullptr, hSetDelD = nullptr, hSetUpD = nullptr, hSetDnD = nullptr;
-static HWND hSetChk[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+static HWND hSetChk[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 static HWND hSetApply = nullptr, hSetClose = nullptr;
 static std::vector<std::wstring> g_setStretch, g_setDaily;
 
@@ -2009,6 +2095,18 @@ static void FillSetList(HWND lb, const std::vector<std::wstring>& v)
     SendMessageW(lb, LB_RESETCONTENT, 0, 0);
     for (const auto& s : v)
         SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)PresetText(s).c_str());
+}
+
+// 把 g_cfg 里的开关回填到 6 个复选框
+static void SyncChkFromCfg()
+{
+    if (!hSetChk[0]) return;
+    ChkSet(hSetChk[0], g_cfg.stretchTarget == L"external");
+    ChkSet(hSetChk[1], g_cfg.stretchDisableMonitor);
+    ChkSet(hSetChk[2], g_cfg.dailyEnableMonitor);
+    ChkSet(hSetChk[3], g_cfg.logEnabled);
+    ChkSet(hSetChk[4], g_cfg.openNvcpOnMissing);
+    ChkSet(hSetChk[5], g_cfg.autoElevate);
 }
 
 static void SetLayout(HWND h)
@@ -2053,7 +2151,7 @@ static void SetLayout(HWND h)
 
     int cy = H - M - btnH - Sc(14) - chkRows * rowH;
     int hw = (W - 2 * M) / 2;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         int col = i % 2, row = i / 2;
         MoveWindow(hSetChk[i], M + col * hw, cy + row * rowH, hw, Sc(19), TRUE);
     }
@@ -2062,6 +2160,11 @@ static void SetLayout(HWND h)
     const int bw2 = Sc(116);
     MoveWindow(hSetClose, W - M - bw2, by, bw2, btnH, TRUE);
     MoveWindow(hSetApply, W - M - 2 * bw2 - Sc(10), by, bw2, btnH, TRUE);
+
+    RoundCorners(hSetLbS);
+    RoundCorners(hSetLbD);
+    RoundCorners(hSetEditS);
+    RoundCorners(hSetEditD);
 }
 
 // 增 / 删 / 上移 / 下移 —— 都直接改 g_setStretch / g_setDaily
@@ -2122,18 +2225,22 @@ static void SetApply(HWND h)
 {
     g_cfg.stretchPresets      = g_setStretch;
     g_cfg.dailyPresets        = g_setDaily;
-    g_cfg.stretchDisableMonitor = ChkGet(hSetChk[0]);
-    g_cfg.dailyEnableMonitor    = ChkGet(hSetChk[1]);
-    g_cfg.logEnabled            = ChkGet(hSetChk[2]);
-    g_cfg.openNvcpOnMissing     = ChkGet(hSetChk[3]);
-    g_cfg.autoElevate           = ChkGet(hSetChk[4]);
+    bool useExternal = ChkGet(hSetChk[0]);
+    g_cfg.stretchTarget         = useExternal ? L"external" : L"internal";
+    // 外接屏模式下不再让程序自己去关内置屏 —— 那段拓扑代码在单屏机器上没法验证，
+    // 交给用户先在 Win+P 里设好「仅第二屏幕」更稳。
+    g_cfg.keepExternalOnly      = useExternal ? false : g_cfg.keepExternalOnly;
+    g_cfg.stretchDisableMonitor = ChkGet(hSetChk[1]);
+    g_cfg.dailyEnableMonitor    = ChkGet(hSetChk[2]);
+    g_cfg.logEnabled            = ChkGet(hSetChk[3]);
+    g_cfg.openNvcpOnMissing     = ChkGet(hSetChk[4]);
+    g_cfg.autoElevate           = ChkGet(hSetChk[5]);
     SyncCfgFromUI();
 
     std::wstring err;
     if (SaveCfg(g_cfg, err)) {
         AppendLogLine(Fmt(L"[OK] 偏好已保存到 %s", g_paths.cfg.wstring().c_str()));
         g_logEnabled = g_cfg.logEnabled;
-        RegisterGlobalHotkey();
     } else {
         AppendLogLine(L"[!] " + err);
         MessageBoxW(h, err.c_str(), L"保存失败", MB_OK | MB_ICONERROR);
@@ -2178,12 +2285,20 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hSetUpD   = MakeButton(L"上移", IDC_SET_UP_DAILY,     BK_NORMAL, h);
         hSetDnD   = MakeButton(L"下移", IDC_SET_DOWN_DAILY,   BK_NORMAL, h);
 
-        const wchar_t* chkText[5] = {
-            L"拉伸时禁用监视器设备", L"回日常时启用监视器设备", L"写日志文件",
-            L"缺分辨率时开 NVIDIA 面板", L"需要时自动提权"
+        // 第 0 项是「拉伸目标」，其余是行为开关。
+        // 外接屏这条路在作者机器上没法实测，所以做成默认关、勾选时自动关掉
+        // keep_external_only（避免走「程序自己去关内置屏」那段未验证的拓扑代码）。
+        const wchar_t* chkText[6] = {
+            L"在外接显示器上拉伸",
+            L"拉伸时禁用监视器设备",
+            L"回日常时启用监视器设备",
+            L"写日志文件",
+            L"缺分辨率时开 NVIDIA 面板",
+            L"需要时自动提权"
         };
-        const int chkId[5] = { IDC_CHK_DISMON, IDC_CHK_ENMON, IDC_CHK_LOG, IDC_CHK_NVCP, IDC_CHK_ELEV };
-        for (int i = 0; i < 5; ++i) hSetChk[i] = MakeCheck(chkText[i], chkId[i], h);
+        const int chkId[6] = { IDC_SET_CHK_EXTERNAL, IDC_CHK_DISMON, IDC_CHK_ENMON,
+                               IDC_CHK_LOG, IDC_CHK_NVCP, IDC_CHK_ELEV };
+        for (int i = 0; i < 6; ++i) hSetChk[i] = MakeCheck(chkText[i], chkId[i], h);
 
         hSetApply = MakeButton(L"保存并关闭", IDC_SET_APPLY, BK_PRIMARY, h);
         hSetClose = MakeButton(L"取消", IDC_SET_CLOSE, BK_NORMAL, h);
@@ -2195,7 +2310,8 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         HWND fonts[] = { hSetLblS, hSetLblD, hSetLbS, hSetLbD, hSetEditS, hSetEditD,
                          hSetAddS, hSetDelS, hSetUpS, hSetDnS,
                          hSetAddD, hSetDelD, hSetUpD, hSetDnD,
-                         hSetChk[0], hSetChk[1], hSetChk[2], hSetChk[3], hSetChk[4],
+                         hSetChk[0], hSetChk[1], hSetChk[2],
+                         hSetChk[3], hSetChk[4], hSetChk[5],
                          hSetApply, hSetClose };
         for (HWND f : fonts) ApplyFont(f, g_fUI);
 
@@ -2204,11 +2320,7 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         g_setDaily   = g_cfg.dailyPresets;
         FillSetList(hSetLbS, g_setStretch);
         FillSetList(hSetLbD, g_setDaily);
-        ChkSet(hSetChk[0], g_cfg.stretchDisableMonitor);
-        ChkSet(hSetChk[1], g_cfg.dailyEnableMonitor);
-        ChkSet(hSetChk[2], g_cfg.logEnabled);
-        ChkSet(hSetChk[3], g_cfg.openNvcpOnMissing);
-        ChkSet(hSetChk[4], g_cfg.autoElevate);
+        SyncChkFromCfg();
         ThemeDarkScroll(hSetLbS);
         ThemeDarkScroll(hSetLbD);
         return 0;
@@ -2242,6 +2354,12 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SET_DEL_DAILY:    SetEdit(false, 1); break;
         case IDC_SET_UP_DAILY:     SetEdit(false, 2); break;
         case IDC_SET_DOWN_DAILY:   SetEdit(false, 3); break;
+        case IDC_SET_CHK_EXTERNAL:
+            // 勾上就在日志里说清楚前提条件，省得用户切完发现没反应
+            if (ChkGet(hSetChk[0]))
+                AppendLogLine(L"[i] 拉伸目标已改为外接显示器。请先按 Win+P 选「仅第二屏幕」，"
+                              L"并确认 4:3 分辨率已在该外接屏上建好。");
+            break;
         case IDC_SET_APPLY:        SetApply(h); break;
         case IDC_SET_CLOSE:        ShowWindow(h, SW_HIDE); break;
         case IDC_SET_LB_STRETCH:
@@ -2316,10 +2434,10 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_CTLCOLORLISTBOX:
-        SetBkMode((HDC)wp, OPAQUE);
-        SetBkColor((HDC)wp, COL_INPUT_BG);
+        // 列表也是透明的：不刷底，行底由 DrawModeItem 贴窗口快照
+        SetBkMode((HDC)wp, TRANSPARENT);
         SetTextColor((HDC)wp, COL_TEXT);
-        return (LRESULT)g_brInputBg;
+        return (LRESULT)GetStockObject(NULL_BRUSH);
 
     case WM_CTLCOLOREDIT:
         SetBkMode((HDC)wp, OPAQUE);
@@ -2372,11 +2490,7 @@ static void ShowSettingsWindow()
         g_setDaily   = g_cfg.dailyPresets;
         FillSetList(hSetLbS, g_setStretch);
         FillSetList(hSetLbD, g_setDaily);
-        ChkSet(hSetChk[0], g_cfg.stretchDisableMonitor);
-        ChkSet(hSetChk[1], g_cfg.dailyEnableMonitor);
-        ChkSet(hSetChk[2], g_cfg.logEnabled);
-        ChkSet(hSetChk[3], g_cfg.openNvcpOnMissing);
-        ChkSet(hSetChk[4], g_cfg.autoElevate);
+        SyncChkFromCfg();
         SetLayout(g_setWnd);
     }
     ShowWindow(g_setWnd, SW_SHOW);
@@ -2471,7 +2585,6 @@ static void OnCommand(int id, int code)
         if (SaveCfg(g_cfg, err)) {
             AppendLogLine(Fmt(L"[OK] 设置已保存到 %s", g_paths.cfg.wstring().c_str()));
             g_logEnabled = g_cfg.logEnabled;
-            RegisterGlobalHotkey();
         } else {
             AppendLogLine(L"[!] " + err);
             MessageBoxW(g_hwnd, err.c_str(), L"保存失败", MB_ICONERROR);
@@ -2538,7 +2651,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SyncUIToCfg();
         Layout();
         TrayAdd();
-        RegisterGlobalHotkey();
         AppendLogLine(L"==== 赛琳娜真实拉伸 1.0 · 显示模式切换 ====");
         AppendLogLine(Fmt(L"程序目录: %s", g_paths.dir.wstring().c_str()));
         AppendLogLine(Fmt(L"拉伸目标: %ux%u  输出到 %s",
@@ -2628,13 +2740,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
 
-    case WM_HOTKEY:
-        if ((UINT)wp == HOTKEY_ID) {
-            AppendLogLine(L"[热键] 触发一键切换");
-            RunOp(L"toggle");
-        }
-        return 0;
-
     case WM_APP_TRAY:
         if (lp == WM_LBUTTONDBLCLK) {
             ShowWindow(hwnd, SW_SHOW);
@@ -2651,24 +2756,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = (HDC)wp;
         HWND ctl = (HWND)lp;
         // 横幅：主标题亮、副标题暗一档（同一色系，两级）
-        // 画刷只在首次用到时建，颜色是编译期常量，不存在运行时换主题后变脏的问题
+        // ⚠ 这里必须返回 NULL_BRUSH（不刷底），不能返回实心刷子：
+        //   横幅卡片是纯透明的，控件再铺一块底色，就会在壁纸上拍出一个大方块，
+        //   整条横幅看着像贴了张黑纸。文字直接画在父窗口已经画好的背景上。
         if (ctl == hBannerTitle || ctl == hBannerSub) {
             bool isTitle = (ctl == hBannerTitle);
-            COLORREF bg, tx;
-            if (g_mode == L"stretch")    { bg = COL_STRETCH_BG; tx = isTitle ? COL_STRETCH_TX : COL_STRETCH_SUB; }
-            else if (g_mode == L"daily") { bg = COL_DAILY_BG;   tx = isTitle ? COL_DAILY_TX   : COL_DAILY_SUB; }
-            else                         { bg = COL_UNKNOWN_BG; tx = isTitle ? COL_UNKNOWN_TX : COL_UNKNOWN_SUB; }
+            COLORREF tx;
+            if (g_mode == L"stretch")    tx = isTitle ? COL_STRETCH_TX : COL_STRETCH_SUB;
+            else if (g_mode == L"daily") tx = isTitle ? COL_DAILY_TX   : COL_DAILY_SUB;
+            else                         tx = isTitle ? COL_UNKNOWN_TX : COL_UNKNOWN_SUB;
             SetBkMode(dc, TRANSPARENT);
-            SetBkColor(dc, bg);
             SetTextColor(dc, tx);
-            static HBRUSH brS = nullptr, brD = nullptr, brU = nullptr;
-            if (!brS) {
-                brS = CreateSolidBrush(COL_STRETCH_BG);
-                brD = CreateSolidBrush(COL_DAILY_BG);
-                brU = CreateSolidBrush(COL_UNKNOWN_BG);
-            }
-            return (LRESULT)(g_mode == L"stretch" ? brS
-                           : g_mode == L"daily"   ? brD : brU);
+            return (LRESULT)GetStockObject(NULL_BRUSH);
         }
         // 只读的多行日志框走的是 WM_CTLCOLORSTATIC（不是 EDIT），要单独给深底
         if (ctl == hLog) {
@@ -2679,10 +2778,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         // 字段名（"拉伸分辨率""全局热键"之类）降成次要色：
         // 之前它们和正文一样是亮的白色加粗，每个标签都在抢注意力，读起来没有主次。
+        // 同理：卡片也是透明的，字段名同样不能铺底
         SetBkMode(dc, TRANSPARENT);
-        SetBkColor(dc, COL_CARD);
         SetTextColor(dc, IsFieldLabel(ctl) ? COL_SUBTEXT : COL_TEXT);
-        return (LRESULT)g_brCardBg;
+        return (LRESULT)GetStockObject(NULL_BRUSH);
     }
 
     case WM_CTLCOLOREDIT:
@@ -2726,8 +2825,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_CLOSE:
         TrayRemove();
-        UnregisterHotKey(hwnd, HOTKEY_ID);
-        DestroyWindow(hwnd);
+            DestroyWindow(hwnd);
         return 0;
 
     case WM_DESTROY:

@@ -168,6 +168,19 @@ def main():
             if lg:
                 shot_window(lg, 'ui_log2')
 
+        elif scene == 'ext':
+            user32.PostMessageW(hwnd, WM_COMMAND, 2015, 0)   # 打开设置
+            time.sleep(1.0)
+            sw = user32.FindWindowW('DisplaySwitchSetWnd', None)
+            print('settings wnd =', sw)
+            ck = user32.GetDlgItem(sw, 1052)                 # IDC_SET_CHK_EXTERNAL
+            print('checkbox =', ck)
+            user32.PostMessageW(ck, BM_CLICK, 0, 0)          # 勾上
+            time.sleep(0.4)
+            shot_window(sw, 'ui_set_ext')
+            user32.PostMessageW(sw, WM_COMMAND, 1053, 0)     # 保存并关闭
+            time.sleep(1.2)
+
         elif scene == 'sel':
             lb = user32.GetDlgItem(hwnd, 1015)          # IDC_LB_MODE
             user32.SendMessageW(lb, 0x0186, 3, 0)       # LB_SETCURSEL

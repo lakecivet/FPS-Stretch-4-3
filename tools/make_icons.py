@@ -108,6 +108,14 @@ def icon_sliders():
     return c
 
 
+def icon_menu():
+    """菜单：三根等长横线"""
+    c = Canvas()
+    for y in (7, 12, 17):
+        c.line(4, y, 20, y)
+    return c
+
+
 def main():
     if not os.path.isdir(OUTDIR):
         os.makedirs(OUTDIR)
@@ -115,6 +123,7 @@ def main():
     icon_expand().save('ic_expand')
     icon_monitor().save('ic_monitor')
     icon_sliders().save('ic_sliders')
+    icon_menu().save('ic_menu')
     print('完成')
 
 

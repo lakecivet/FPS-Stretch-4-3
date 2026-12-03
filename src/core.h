@@ -81,7 +81,6 @@ struct Config {
                                            // false = 按 daily.mon 存档还原（不出 UAC，但不恢复 EDID）
     std::wstring internalMatch;
     std::wstring monitorMatch;
-    std::wstring hotkey;               // 全局热键，如 Ctrl+Alt+S；空=不注册（仅图形版用）
 };
 
 // ---------------------------------------------------------------------------

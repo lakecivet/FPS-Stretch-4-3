@@ -332,7 +332,6 @@ Config LoadCfg()
         else if (k == L"open_nvcp_on_missing")c.openNvcpOnMissing = flag(c.openNvcpOnMissing);
         else if (k == L"internal_match")      c.internalMatch = v;
         else if (k == L"monitor_match")       c.monitorMatch = v;
-        else if (k == L"hotkey")              c.hotkey = v;   // 仅图形版使用
         else if (k == L"stretch_disable_monitor") c.stretchDisableMonitor = flag(c.stretchDisableMonitor);
         else if (k == L"daily_enable_monitor")    c.dailyEnableMonitor = flag(c.dailyEnableMonitor);
     }
@@ -384,8 +383,6 @@ bool SaveCfg(const Config& c, std::wstring& err)
     body += "internal_match=" + Narrow(c.internalMatch) + "\r\n";
     body += "# 手工指定要禁用/启用的监视器设备关键字（留空=自动匹配）\r\n";
     body += "monitor_match=" + Narrow(c.monitorMatch) + "\r\n";
-    body += "# 全局热键，如 Ctrl+Alt+S（仅图形版；留空=不注册）\r\n";
-    body += "hotkey=" + Narrow(c.hotkey) + "\r\n";
 
     std::ofstream f(g_paths.cfg, std::ios::binary | std::ios::trunc);
     if (!f) { err = L"无法写入配置文件: " + g_paths.cfg.wstring(); return false; }
@@ -1760,6 +1757,15 @@ int CmdStretch(const Config& cfg)
 
     // 2) 禁用笔记本内置显示器的显卡输出（仅 stretch_target=external 时会走到）
     if (needDisable) {
+        // 干跑：先用 SDC_VALIDATE 问系统「这个拓扑你接受吗」，不接受就直接退出，
+        // 一次都不改。外接屏这条路上很多东西没法在本机验证，这道闸就是给它的。
+        // 注意 SDC_VALIDATE 与 SDC_APPLY 互斥（同传返回 87）。
+        LONG vr = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTERNAL | SDC_VALIDATE);
+        if (vr != ERROR_SUCCESS) {
+            Out(Fmt(L"   [X] 预检未通过：系统不接受「只保留外接屏」的拓扑 (%s)。", WinErrText(vr).c_str()));
+            Out(L"       本次没有做任何修改。请确认外接屏已接好并被系统识别（Win+P 能看到第二块屏）。");
+            return EXIT_PRECHECK;
+        }
         Out(L"   [" + std::to_wstring(step) + L"/" + std::to_wstring(totalSteps) + L"] 禁用笔记本内置显示器（显卡输出）...");
         LONG r = ApplyTopologyExternal();
         if (r != ERROR_SUCCESS) {
@@ -1881,6 +1887,18 @@ int CmdStretch(const Config& cfg)
     }
     Out(Fmt(L"         选用模式 %ux%u @ %uHz", pick.w, pick.h, pick.hz));
 
+    // 干跑：CDS_TEST 只让系统检查「这个模式能不能设」，不改任何东西。
+    // 失败就直接收手，比「设了一半再回滚」干净。
+    LONG tr = ApplyGdiMode(gdi, pick, CDS_TEST);
+    if (tr != DISP_CHANGE_SUCCESSFUL) {
+        Out(Fmt(L"   [X] 预检未通过：该模式无法应用 (%s)。", DispChangeText(tr).c_str()));
+        Out(L"       本次没有做任何修改。");
+        std::wstring detail;
+        bool rb = RollbackTo(rollback, g_paths.rollbackMon, detail);
+        Out(L"   [回滚] " + detail);
+        return rb ? EXIT_PRECHECK : EXIT_ROLLBACK_FAIL;
+    }
+
     LONG cr = ApplyGdiMode(gdi, pick);
     if (cr != DISP_CHANGE_SUCCESSFUL) {
         Out(Fmt(L"         直接设置失败 (%s)，改用“不写注册表”方式重试 ...", DispChangeText(cr).c_str()));
@@ -1942,13 +1960,21 @@ int CmdDaily(const Config& cfg)
     LiveState before;
     if (!ReadLive(before)) { Out(L"[!] 无法读取当前显示配置"); return EXIT_PRECHECK; }
 
+    // 「日常」回到哪块屏，跟着 stretch_target 走。
+    // 以前这里写死内置屏，外接屏用户点「回到日常」会去改一块根本没亮的屏，
+    // 然后还报成功 —— 属于假成功，比报错更坑。
+    std::wstring tmode = cfg.stretchTarget;
+    if (tmode == L"auto") tmode = (before.externalActive > 0) ? L"external" : L"internal";
+    const bool toExternal = (tmode == L"external");
+
     // 找出被禁用的「监视器」设备（拉伸时被我们关掉的那个）
     std::vector<MonitorDev> monDevs = EnumMonitorDevices();
     int monIdx = -1;
     if (cfg.dailyEnableMonitor) {
         for (const auto& r : before.rows) {
             if (!r.active) continue;
-            if (r.internal) { monIdx = MatchMonitorDev(monDevs, r); break; }
+            bool hit = toExternal ? !r.internal : r.internal;
+            if (hit) { monIdx = MatchMonitorDev(monDevs, r); break; }
         }
         if (monIdx < 0) {
             for (size_t i = 0; i < monDevs.size(); ++i)
@@ -1958,7 +1984,10 @@ int CmdDaily(const Config& cfg)
     bool needEnableMon = cfg.dailyEnableMonitor && monIdx >= 0 && monDevs[monIdx].disabled;
 
     if (hasTarget) {
-        if (!needEnableMon && before.internalW == cfg.dailyW && before.internalH == cfg.dailyH) {
+        UINT32 cw = toExternal ? before.externalW : before.internalW;
+        UINT32 ch = toExternal ? before.externalH : before.internalH;
+        bool  cn = toExternal ? (before.externalActive > 0) : before.internalActive;
+        if (!needEnableMon && cn && cw == cfg.dailyW && ch == cfg.dailyH) {
             Out(L"[OK] 当前已经是日常模式（分辨率与偏好一致），无需切换。");
             PrintRows(before.rows);
             return EXIT_OK;
@@ -2100,8 +2129,8 @@ int CmdDaily(const Config& cfg)
     if (hasTarget) {
         LiveState t;
         ReadLive(t);
-        std::wstring gdi = t.internalGdi;
-        if (gdi.empty() || !t.internalActive) gdi = before.internalGdi;
+        std::wstring gdi = toExternal ? t.externalGdi : t.internalGdi;
+        if (gdi.empty()) gdi = toExternal ? before.externalGdi : before.internalGdi;
         if (gdi.empty()) gdi = L"\\\\.\\DISPLAY1";
         auto avail = EnumGdiModes(gdi);
         GdiMode pick;
@@ -2125,11 +2154,14 @@ int CmdDaily(const Config& cfg)
     bool ok = true;
     if (hasTarget) {
         // 指定了偏好就以它为准：存档可能压根不存在，也可能和偏好不是同一个分辨率
-        ok = after.internalActive &&
-             after.internalW == cfg.dailyW && after.internalH == cfg.dailyH;
+        UINT32 gotW = toExternal ? after.externalW : after.internalW;
+        UINT32 gotH = toExternal ? after.externalH : after.internalH;
+        bool  act  = toExternal ? (after.externalActive > 0) : after.internalActive;
+        ok = act && gotW == cfg.dailyW && gotH == cfg.dailyH;
         if (!ok) {
-            Out(Fmt(L"   [!] 期望 %ux%u，实际 %ux%u。",
-                    cfg.dailyW, cfg.dailyH, after.internalW, after.internalH));
+            Out(Fmt(L"   [!] %s 期望 %ux%u，实际 %ux%u。",
+                    toExternal ? L"外接屏" : L"内置屏",
+                    cfg.dailyW, cfg.dailyH, gotW, gotH));
         }
     } else if (haveSnap) {
         ok = LiveMatches(daily, after);
