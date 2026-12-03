@@ -22,6 +22,13 @@
    换图只改 src/wallpaper.bmp 再重编。 */
 101 RCDATA "wallpaper.bmp"
 
+/* 界面小图标（线性风格，白色 + alpha）。运行时按需要着色。
+   重新生成: python tools\make_icons.py
+   格式: 4B 宽 + 4B 高（小端）+ w*h*4B BGRA，见 LoadIcons()。 */
+201 RCDATA "icons/ic_expand.bin"
+202 RCDATA "icons/ic_monitor.bin"
+203 RCDATA "icons/ic_sliders.bin"
+
 /* 版本信息：资源管理器右键 -> 属性 -> 详细信息 里能看到 */
 1 VERSIONINFO
 FILEVERSION    APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,APP_VERSION_BUILD

@@ -103,6 +103,7 @@ main_gui.cpp  WM_APP_DONE  ──►  SetBusy(false) + RefreshAll()
 | 切换等待时间 | `display.cfg` 的 `settle_ms` |
 | 版本号 | `src/version.h`，改完要重编（写进 VERSIONINFO） |
 | 壁纸 | 换 `src/wallpaper.bmp` 再重编，资源 ID 101 |
+| 界面图标 | `tools/make_icons.py` 重新生成 → `src/icons/*.bin` → 资源 201~203 |
 
 改界面前**先读 `DESIGN.md`**——那里写死了几条规矩（不许给卡片加填充色、不许用系统选中色、
 字阶只有四级），违反了会立刻变丑，而且是有原因的。
@@ -151,12 +152,26 @@ NVIDIA 控制面板里建的自定义分辨率，只要 EDID 还在，就未必�
 结果是日志乱码 + 越界读，非常难查。现在整个 core 只处理 `wstring`，
 需要窄字符时显式 `Narrow()`。
 
-### 4.5 表头的 `NM_CUSTOMDRAW` 发给父窗口
+### 4.5 界面图标是「白色 + alpha」，运行时着色
+
+`src/icons/*.bin` 里存的是纯白图标 + 透明度，不是彩色图：
+
+```
+4 字节宽 + 4 字节高（小端 uint32）+ w*h*4 字节 BGRA（自上而下）
+```
+
+`DrawIcon()` 画的时候用目标颜色乘上 alpha 再预乘，所以**一套图能用遍所有配色**
+（蓝色主按钮上用深色、深灰按钮上用白色、禁用时用灰的），不用为每种颜色存一份。
+
+降采样是自己做的盒式平均，不是 `AlphaBlend` 直接拉伸——64px 缩到 20px 直接拉会出锯齿。
+改图标就改 `tools/make_icons.py` 里那几个 `icon_xxx()` 函数，重新跑一遍即可，C++ 不用动。
+
+### 4.6 表头的 `NM_CUSTOMDRAW` 发给父窗口
 
 不是发给自己。给 ListView 的 Header 做自绘时，子类要挂在 **ListView** 上，
 表头句柄通过 `dwRefData` 传进去，然后判断 `n->hwndFrom == (HWND)dwRefData`。
 
-### 4.6 别给 ListView 套 `DarkMode_Explorer`
+### 4.7 别给 ListView 套 `DarkMode_Explorer`
 
 那套主题会在报表视图里**自己画竖着的列分隔线**（浅灰 1px），在近黑底上像划了刀口。
 深色滚动条只用 `ThemeDarkScroll()` 给 ListBox / Edit 用。
@@ -211,7 +226,8 @@ DisplaySwitchCLI.exe list
 | `tools/shot_gui.py` | 专门截这个程序的窗口（`PrintWindow`，不会把别的程序截进来） |
 | `tools/click_test.py` | 点指定控件 ID 并对比前后像素，验证"点了有没有反应" |
 | `tools/ui_check.py` | 一条命令里拉起程序 → 截图 → 点菜单/切列表/缩窗 → 退出 |
-| `tools/make_icon.py` | 重新生成 `icon.ico` |
+| `tools/make_icons.py` | 重新生成界面小图标（`src/icons/*.bin`） |
+| `tools/make_icon.py` | 重新生成程序图标 `icon.ico` |
 | `tools/pngtool.py` | 读像素、裁剪、放大，核对界面细节用 |
 
 `ui_check.py` 之所以必须"一条命令跑完"，是因为分隔符结束后子进程会被回收，

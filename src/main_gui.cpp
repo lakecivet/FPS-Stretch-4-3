@@ -477,14 +477,123 @@ static void CopyBackdrop(HDC dc, HWND btn, int w, int h)
 // ---------------------------------------------------------------------------
 static HWND g_hoverBtn = nullptr;   // 当前鼠标悬停的按钮（用于悬停配色）
 
-// 按钮文字：带 | 就画两行（上面动作、下面补充说明），不带就一行居中
+// ---------------------------------------------------------------------------
+// 界面小图标（RCDATA 201..203）
+//   源图是纯白 + alpha，画的时候用目标颜色乘 alpha 着色，所以一套图能用所有配色。
+//   格式：4B 宽 + 4B 高（小端）+ w*h*4B BGRA，由 tools/make_icons.py 生成。
+// ---------------------------------------------------------------------------
+enum { IC_EXPAND = 0, IC_MONITOR, IC_SLIDERS, IC_COUNT };
+#define IDR_ICON_BASE 201
+
+struct IconImg { int w = 0; int h = 0; std::vector<BYTE> px; };
+static IconImg g_icons[IC_COUNT];
+
+static void LoadIcons()
+{
+    for (int i = 0; i < IC_COUNT; ++i) {
+        HRSRC hr = FindResourceW(g_inst, MAKEINTRESOURCEW(IDR_ICON_BASE + i), RT_RCDATA);
+        if (!hr) continue;
+        HGLOBAL hg = LoadResource(g_inst, hr);
+        if (!hg) continue;
+        const BYTE* p = (const BYTE*)LockResource(hg);
+        DWORD sz = SizeofResource(g_inst, hr);
+        if (!p || sz < 8) continue;
+        int w = (int)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
+        int h = (int)(p[4] | (p[5] << 8) | (p[6] << 16) | (p[7] << 24));
+        if (w <= 0 || h <= 0 || (DWORD)(8 + w * h * 4) > sz) continue;
+        g_icons[i].w = w;
+        g_icons[i].h = h;
+        g_icons[i].px.assign(p + 8, p + 8 + (size_t)w * h * 4);
+    }
+}
+
+// 哪颗按钮配哪个图标
+static int IconOf(HWND h)
+{
+    if (h == hBtnToggle)    return IC_EXPAND;
+    if (h == hBtnDailyBack) return IC_MONITOR;
+    if (h == hBtnSettings)  return IC_SLIDERS;
+    return -1;
+}
+
+// 把图标按 rc 大小画进去，用 col 着色。
+// 源图 64px、实际画到 18~20px，直接 AlphaBlend 拉小会锯齿，
+// 所以先按目标尺寸做一次覆盖率平均（盒式降采样），再整块贴上去。
+static void DrawIcon(HDC dc, int id, const RECT& rc, COLORREF col)
+{
+    if (id < 0 || id >= IC_COUNT) return;
+    const IconImg& ic = g_icons[id];
+    int dw = rc.right - rc.left, dh = rc.bottom - rc.top;
+    if (ic.w <= 0 || dw <= 0 || dh <= 0) return;
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = dw;
+    bi.bmiHeader.biHeight      = -dh;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+    BYTE* dst = (BYTE*)bits;
+    const BYTE* src = ic.px.data();
+    const BYTE cr = GetRValue(col), cg = GetGValue(col), cb = GetBValue(col);
+    for (int y = 0; y < dh; ++y) {
+        int sy0 = y * ic.h / dh, sy1 = (y + 1) * ic.h / dh;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int sx0 = x * ic.w / dw, sx1 = (x + 1) * ic.w / dw;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            unsigned sum = 0, n = 0;
+            for (int sy = sy0; sy < sy1; ++sy) {
+                const BYTE* row = src + (size_t)sy * ic.w * 4;
+                for (int sx = sx0; sx < sx1; ++sx) { sum += row[sx * 4 + 3]; ++n; }
+            }
+            unsigned a = n ? sum / n : 0;
+            BYTE* o = dst + ((size_t)y * dw + x) * 4;
+            o[0] = (BYTE)(cb * a / 255);        // 预乘 alpha
+            o[1] = (BYTE)(cg * a / 255);
+            o[2] = (BYTE)(cr * a / 255);
+            o[3] = (BYTE)a;
+        }
+    }
+
+    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    AlphaBlend(dc, rc.left, rc.top, dw, dh, mem, 0, 0, dw, dh, bf);
+
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+static int TextWidthOf(HDC dc, HFONT f, const std::wstring& t)
+{
+    if (t.empty()) return 0;
+    HGDIOBJ old = SelectObject(dc, f);
+    SIZE sz{ 0, 0 };
+    GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz);
+    SelectObject(dc, old);
+    return sz.cx;
+}
+
+// 按钮文字：带 | 就画两行（上面动作、下面补充说明），不带就一行
+//   align 传 DT_CENTER（无图标）或 DT_LEFT（图标在左，文字跟着左对齐）
 static void DrawBtnText(HDC dc, const std::wstring& text, RECT rc,
-                        COLORREF tx1, COLORREF tx2, bool primaryStyle)
+                        COLORREF tx1, COLORREF tx2, UINT align)
 {
     size_t bar = text.find(L'|');
     if (bar == std::wstring::npos) {
         DrawTextAt(dc, text, rc, g_fMed, tx1,
-                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                   align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
     std::wstring l1 = text.substr(0, bar);
@@ -493,10 +602,8 @@ static void DrawBtnText(HDC dc, const std::wstring& text, RECT rc,
     RECT r1 = rc, r2 = rc;
     r1.bottom = rc.top + half + Sc(3);
     r2.top    = rc.top + half + Sc(1);
-    DrawTextAt(dc, l1, r1, g_fMed, tx1,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    DrawTextAt(dc, l2, r2, primaryStyle ? g_fUI : g_fUI, tx2,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextAt(dc, l1, r1, g_fMed, tx1, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextAt(dc, l2, r2, g_fUI,  tx2, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 static void DrawButton(const DRAWITEMSTRUCT* dis)
@@ -558,15 +665,42 @@ static void DrawButton(const DRAWITEMSTRUCT* dis)
         return;
     }
 
+    // 带图标的按钮：图标 + 文字作为一个整体居中（只对文字居中的档位生效）
+    int     iconId = IconOf(h);
+    RECT    irc{ 0, 0, 0, 0 };
+    RECT    trc = rc;
+    UINT    talign = DT_CENTER;
+    if (iconId >= 0) {
+        const int iconSz = Sc(20), gap = Sc(10);
+        size_t bar = text.find(L'|');
+        std::wstring t1 = (bar == std::wstring::npos) ? text : text.substr(0, bar);
+        std::wstring t2 = (bar == std::wstring::npos) ? L""  : text.substr(bar + 1);
+        int tw = TextWidthOf(dc, g_fMed, t1);
+        int tw2 = TextWidthOf(dc, g_fUI, t2);
+        if (tw2 > tw) tw = tw2;
+        int total = iconSz + gap + tw;
+        int x0 = rc.left + ((rc.right - rc.left) - total) / 2;
+        if (x0 < rc.left + Sc(8)) x0 = rc.left + Sc(8);
+        int cy = (rc.top + rc.bottom) / 2;
+        irc = { x0, cy - iconSz / 2, x0 + iconSz, cy + iconSz / 2 };
+        trc.left  = x0 + iconSz + gap;
+        trc.right = rc.right - Sc(6);
+        talign = DT_LEFT;
+    }
+    auto paintIcon = [&](COLORREF c) {
+        if (iconId >= 0) DrawIcon(dc, iconId, irc, c);
+    };
+
     if (kind == BK_PRIMARY) {
         // 主按钮保持实心：它是唯一要抢注意力的东西
         COLORREF bg = pressed ? COL_ACCENT_LO : (hover ? COL_ACCENT_HI : COL_ACCENT);
         if (disabled) bg = RGB(0x1C, 0x1F, 0x23);
         FillRoundRect(dc, r, radius, bg);
         // 两行：上面是动作，下面一行小字说清楚「顺带做了什么」
-        DrawBtnText(dc, text, rc,
+        paintIcon(disabled ? COL_BTN_DIS_TX : COL_ACCENT_TX);
+        DrawBtnText(dc, text, trc,
                     disabled ? COL_BTN_DIS_TX : COL_ACCENT_TX,
-                    disabled ? COL_BTN_DIS_TX : RGB(0x11, 0x2E, 0x4A), true);
+                    disabled ? COL_BTN_DIS_TX : RGB(0x11, 0x2E, 0x4A), talign);
     } else if (kind == BK_DANGER) {
         COLORREF bg = COL_BTN_BG, line = COL_WARN_LINE, tx = COL_WARN;
         if (disabled)     { bg = COL_BTN_DIS_BG; line = COL_BTN_LINE; tx = COL_BTN_DIS_TX; }
@@ -582,8 +716,9 @@ static void DrawButton(const DRAWITEMSTRUCT* dis)
         else if (hover)   { bg = COL_BTN_HOVER; line = COL_BTN_HI_LINE; }
         BlendRoundRect(dc, r, radius, bg, pressed ? 235 : (hover ? 220 : 200));
         StrokeRoundRect(dc, r, radius, line);
-        DrawBtnText(dc, text, rc, disabled ? COL_BTN_DIS_TX : tx,
-                    disabled ? COL_BTN_DIS_TX : COL_SUBTEXT, false);
+        paintIcon(disabled ? COL_BTN_DIS_TX : tx);
+        DrawBtnText(dc, text, trc, disabled ? COL_BTN_DIS_TX : tx,
+                    disabled ? COL_BTN_DIS_TX : COL_SUBTEXT, talign);
     }
 
     if (focus && !disabled) {
@@ -2750,6 +2885,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
     g_fHead   = MakeFont(L"Microsoft YaHei UI", 11, true);   // 卡片分组标题
     g_fLog    = MakeFont(L"Consolas", 9, false);
     LoadWallpaper();             // 壁纸资源编在 exe 里，没有也能跑（退化为纯色底）
+    LoadIcons();                 // 界面小图标，缺资源时按钮只是没有图标
     g_brBg      = CreateSolidBrush(COL_BG);
     g_brCardBg  = CreateSolidBrush(COL_CARD);
     g_brInputBg = CreateSolidBrush(COL_INPUT_BG);
