@@ -24,6 +24,23 @@
 > 第 0 节的实测值**仅供参考**，换机器要按第 3 节重新建基准、按第 6 节调配置。
 > 想直接用的话，建议先看第 0、3 节了解原理，再照着第 5 节跑一遍。
 
+## 下载
+
+不想自己编译的话，直接下打包好的：
+
+**[→ 最新版本 Releases](https://github.com/lakecivet/FPS-Stretch-4-3/releases/latest)**
+
+| 文件 | 说明 |
+|---|---|
+| `DisplaySwitch-v1.0.0-win64.zip` | 推荐，解压即用（两个 exe + 配置 + 说明 + 编译脚本） |
+| `DisplaySwitch.exe` | 只要图形界面版 |
+| `DisplaySwitchCLI.exe` | 控制台版，做快捷方式 / 脚本 / 黑屏应急 |
+
+解压到**英文路径**（例如 `D:\DisplaySwitch`），双击 `DisplaySwitch.exe` 就能用。
+切换会弹一次 UAC，因为禁用/启用监视器设备需要管理员权限。
+
+---
+
 现在有两个前端，共用同一套核心代码：
 
 | 程序 | 形态 | 适合 |
