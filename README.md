@@ -48,6 +48,9 @@
 | **`DisplaySwitch.exe`** | 图形界面（Win32 原生窗口 + 托盘 + 全局热键） | 日常使用、想看状态、想改设置 |
 | **`DisplaySwitchCLI.exe`** | 控制台命令行 | 做快捷方式、脚本调用、应急排查 |
 
+**想改代码？先读 [ARCHITECTURE.md](ARCHITECTURE.md)** —— 三个文件的分工、
+一次切换的完整调用链、几个必踩的坑（错误码 87 / SDC 标志冲突 / 为什么要禁用监视器设备）都在那儿。
+
 ---
 
 ## 0. 你这台机器的实测情况
@@ -99,6 +102,7 @@ D:\DisplaySwitch\
 ├─ DisplaySwitch.exe          图形界面版（主程序）
 ├─ DisplaySwitchCLI.exe       控制台版
 ├─ build.bat                  重新编译
+├─ ARCHITECTURE.md            代码结构与调用链（给改代码的人）
 ├─ display.cfg                配置文件（可以直接用记事本改）
 ├─ daily.ccd / daily.txt / daily.mon        日常模式基准存档
 ├─ rollback.ccd / rollback.txt / rollback.mon   切换前的回滚点
