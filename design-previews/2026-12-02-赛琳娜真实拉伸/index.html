@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛琳娜真实拉伸 1.0 · 四方向设计预览</title>
+<style>
+  :root{
+    --page-bg:#0d0e10; --page-fg:#e8eaed; --page-sub:#9aa0a6;
+    --bord:#26282c;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--page-bg);color:var(--page-fg);
+    font:14px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+  header.top{padding:28px 32px 8px;max-width:1280px;margin:0 auto}
+  header.top h1{font-size:20px;font-weight:600;margin:0 0 6px;letter-spacing:.2px}
+  header.top p{margin:0;color:var(--page-sub);font-size:13px}
+  .meta{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0}
+  .meta div{border:1px solid var(--bord);border-radius:6px;padding:7px 11px;font-size:12px;color:#c3c7cc}
+  .meta b{color:#fff;font-weight:600}
+  main{max-width:1280px;margin:0 auto;padding:18px 32px 60px;
+    display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  section.dir{border:1px solid var(--bord);border-radius:10px;overflow:hidden;background:#121316}
+  .dhead{padding:14px 16px 12px;border-bottom:1px solid var(--bord)}
+  .dhead .row{display:flex;align-items:center;gap:9px}
+  .k{width:22px;height:22px;border-radius:5px;display:grid;place-items:center;
+     font-weight:700;font-size:12px;background:#1e2024;border:1px solid #2e3136}
+  .dhead h2{margin:0;font-size:15px;font-weight:600}
+  .tag{margin-left:auto;font-size:11px;padding:2px 8px;border-radius:99px;
+       background:#16281c;color:#7ed49a;border:1px solid #234a30}
+  .dhead p{margin:7px 0 0;font-size:12px;color:var(--page-sub);line-height:1.6}
+  .dhead .dna{margin-top:7px;font-size:11px;color:#7c828a}
+  .stage{padding:14px;background:#0a0b0c}
+  .frame{width:100%;aspect-ratio:1060/760;position:relative;overflow:hidden;border-radius:8px}
+  .frame > .app{position:absolute;left:0;top:0;width:1060px;height:760px;transform-origin:0 0}
+  .pick{display:flex;gap:8px;align-items:center;padding:11px 16px;border-top:1px solid var(--bord)}
+  .pick button{font:inherit;font-size:12px;padding:6px 14px;border-radius:6px;cursor:pointer;
+    background:#1e2024;color:#e8eaed;border:1px solid #33363c}
+  .pick button:hover{background:#26282e}
+  .pick button.on{background:#2f6bd8;border-color:#3b82f6;color:#fff}
+  .pick span{font-size:11px;color:#7c828a}
+  @media (max-width:900px){ main{grid-template-columns:1fr} }
+
+  /* ===== 共同：应用窗口骨架（比例照抄真实程序 1060x760） ===== */
+  .app{font-size:9pt;display:flex;flex-direction:column;overflow:hidden}
+  .app .winbar{height:30px;flex:none;display:flex;align-items:center;padding:0 10px;
+    font-size:11px;letter-spacing:.2px}
+  .app .winbar .dots{margin-left:auto;display:flex;gap:8px;opacity:.55;font-size:12px}
+  .app .body{flex:1;padding:12px 12px 0;display:flex;flex-direction:column;gap:10px;min-height:0}
+  .app .banner{flex:none;border-radius:9px;padding:12px 16px}
+  .app .banner .t{font-size:19px;font-weight:700;letter-spacing:.2px}
+  .app .banner .s{font-size:9pt;margin-top:5px;opacity:.85}
+  .app .acts{flex:none;display:flex;gap:10px;align-items:stretch}
+  .app .acts .main-btn{flex:0 0 32%;border-radius:8px;display:grid;place-items:center;
+    font-size:12px;font-weight:700;letter-spacing:.3px}
+  .app .acts .grid2{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .app .acts .grid2 a{border-radius:6px;display:grid;place-items:center;font-size:10px;
+    text-decoration:none;cursor:default}
+  .app .mid{flex:1;display:flex;gap:10px;min-height:0}
+  .app .col{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px}
+  .app .col.right{flex:0 0 326px}
+  .app .lbl{font-size:9px;letter-spacing:.3px}
+  .app table{width:100%;border-collapse:collapse;font-size:9px}
+  .app table th{text-align:left;font-weight:600;padding:3px 5px;font-size:8.5px}
+  .app table td{padding:4px 5px;white-space:nowrap;overflow:hidden}
+  .app .list{border:1px solid;border-radius:4px;overflow:hidden}
+  .app .list div{padding:3px 8px;font-size:9px}
+  .app .fields{display:flex;gap:6px;align-items:center;font-size:9px}
+  .app .fields input{width:100%;height:23px;border-radius:4px;text-align:center;font:inherit;
+    font-size:9px;outline:none}
+  .app .checks{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:9px}
+  .app .ck{display:flex;align-items:center;gap:5px}
+  .app .box{width:11px;height:11px;border-radius:3px;display:grid;place-items:center;font-size:8px}
+  .app .bar{flex:none;display:flex;align-items:center;gap:8px;padding:0 2px;font-size:9px}
+  .app .bar .st{line-height:1.35}
+  .app .bar .btns{margin-left:auto;display:flex;gap:7px}
+  .app .bar .btns a{font-size:9px;padding:5px 10px;border-radius:5px;text-decoration:none}
+  .app .log{flex:none;height:112px;border-radius:9px;padding:8px 10px;font-size:9px;
+    font-family:Consolas,monospace;line-height:1.55;overflow:hidden}
+
+  /* ============ A · Raycast 精密桌面工具 ============ */
+  .dA{background:#07080a;color:#f9f9f9}
+  .dA .winbar{background:#101111;border-bottom:1px solid rgba(255,255,255,.06);color:#cecece}
+  .dA .banner{background:#101111;border:1px solid rgba(255,255,255,.08);position:relative}
+  .dA .banner::before{content:"";position:absolute;left:0;top:16px;bottom:16px;width:3px;
+    border-radius:2px;background:#5fc992}
+  .dA .banner .t{color:#f9f9f9;padding-left:14px}
+  .dA .banner .s{color:#9c9c9d;padding-left:14px}
+  .dA .main-btn{background:rgba(255,255,255,.09);color:#f9f9f9;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 0 0 1px rgba(255,255,255,.1)}
+  .dA .grid2 a{background:transparent;color:#cecece;border:1px solid rgba(255,255,255,.1)}
+  .dA .grid2 a.danger{color:#ff6363;border-color:rgba(255,99,99,.35)}
+  .dA .card{background:#101111;border:1px solid rgba(255,255,255,.06);border-radius:12px;
+    padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-height:0}
+  .dA .col.right .card{flex:1}
+  .dA .lbl{color:#9c9c9d}
+  .dA table th{color:#9c9c9d;background:#1b1c1e}
+  .dA table td{color:#cecece;border-top:1px solid rgba(255,255,255,.05)}
+  .dA .list{border-color:rgba(255,255,255,.08);background:#07080a}
+  .dA .list div{color:#cecece}
+  .dA .fields input{background:#07080a;border:1px solid rgba(255,255,255,.08);color:#f9f9f9}
+  .dA .box{background:#55b3ff;color:#04121c}
+  .dA .box.off{background:#07080a;border:1px solid rgba(255,255,255,.14);color:transparent}
+  .dA .bar{color:#9c9c9d}
+  .dA .bar .btns a{background:#101111;border:1px solid rgba(255,255,255,.1);color:#cecece}
+  .dA .log{background:#101111;border:1px solid rgba(255,255,255,.06);color:#c3c7cc}
+
+  /* ============ B · Linear 工程极简 ============ */
+  .dB{background:#08090a;color:#f7f8f8}
+  .dB .winbar{background:#0b0c0d;border-bottom:1px solid rgba(255,255,255,.05);color:#8a8f98}
+  .dB .shell{flex:1;display:flex;min-height:0}
+  .dB .rail{width:46px;flex:none;border-right:1px solid rgba(255,255,255,.05);
+    display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:14px;
+    font-size:13px;color:#62666d}
+  .dB .rail i{width:20px;height:20px;border-radius:4px;border:1px solid rgba(255,255,255,.12);
+    display:grid;place-items:center;font-size:9px;font-style:normal;color:#8a8f98}
+  .dB .rail i.on{background:rgba(113,112,255,.16);border-color:rgba(113,112,255,.5);color:#828fff}
+  .dB .body{padding:12px 12px 0;flex:1;min-width:0}
+  .dB .banner{background:transparent;border:0;border-left:2px solid #27a644;border-radius:0;
+    padding:2px 0 2px 14px}
+  .dB .banner .t{color:#f7f8f8;font-size:18px;letter-spacing:-.2px}
+  .dB .banner .s{color:#8a8f98}
+  .dB .main-btn{background:#5e6ad2;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.15)}
+  .dB .grid2 a{background:rgba(255,255,255,.03);color:#d0d6e0;border:1px solid rgba(255,255,255,.07)}
+  .dB .grid2 a.danger{color:#eb5757;border-color:rgba(235,87,87,.3);background:rgba(235,87,87,.05)}
+  .dB .card{background:transparent;border:0;border-top:1px solid rgba(255,255,255,.06);
+    border-radius:0;padding:9px 0 0;display:flex;flex-direction:column;gap:6px;min-height:0}
+  .dB .col.right .card{flex:1}
+  .dB .lbl{color:#8a8f98;font-size:8.5px}
+  .dB table th{color:#8a8f98;background:transparent;border-bottom:1px solid rgba(255,255,255,.06)}
+  .dB table td{color:#d0d6e0;border-top:1px solid rgba(255,255,255,.04)}
+  .dB .list{border-color:rgba(255,255,255,.07);background:rgba(255,255,255,.02);border-radius:4px}
+  .dB .list div{color:#d0d6e0}
+  .dB .list div:first-child{background:rgba(113,112,255,.12);color:#828fff}
+  .dB .fields input{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:#f7f8f8}
+  .dB .box{background:#7170ff;color:#fff}
+  .dB .box.off{background:transparent;border:1px solid rgba(255,255,255,.14);color:transparent}
+  .dB .bar{color:#8a8f98}
+  .dB .bar .btns a{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:#d0d6e0}
+  .dB .log{background:#0b0c0d;border:1px solid rgba(255,255,255,.05);color:#a9adb4;border-radius:6px}
+
+  /* ============ C · 终端工业（HUD） ============ */
+  .dC{background:#0a0a0b;color:#ededed;font-family:Consolas,"Microsoft YaHei UI",monospace}
+  .dC .winbar{background:#0a0a0b;border-bottom:1px solid #2a2a2c;color:#a0a0a0;
+    height:26px;font-size:10px;letter-spacing:1.2px}
+  .dC .hud{flex:none;border-bottom:1px solid #2a2a2c;padding:10px 16px;display:flex;
+    align-items:flex-end;gap:22px}
+  .dC .hud .state{font-size:10px;letter-spacing:2px;color:#ffb020;border:1px solid #4a3608;
+    padding:2px 8px;border-radius:2px}
+  .dC .hud .num{font-size:26px;line-height:1;letter-spacing:1px;color:#ededed}
+  .dC .hud .sub{font-size:9px;color:#6e6e70;letter-spacing:.6px;margin-left:auto;align-self:center}
+  .dC .body{padding:10px 16px 0;gap:9px}
+  .dC .banner{display:none}
+  .dC .main-btn{background:#ffb020;color:#1a1200;border-radius:2px;letter-spacing:1px;
+    font-size:12px}
+  .dC .grid2 a{background:transparent;color:#a0a0a0;border:1px solid #2a2a2c;border-radius:2px;
+    letter-spacing:.5px}
+  .dC .grid2 a.danger{color:#f87171;border-color:#4a2626}
+  .dC .card{background:transparent;border:0;border-left:1px solid #2a2a2c;border-radius:0;
+    padding:0 0 0 10px;display:flex;flex-direction:column;gap:6px;min-height:0}
+  .dC .col.right .card{flex:1}
+  .dC .lbl{color:#6e6e70;letter-spacing:1px;font-size:8px}
+  .dC table th{color:#6e6e70;background:transparent;letter-spacing:.8px;font-size:8px;
+    border-bottom:1px solid #2a2a2c}
+  .dC table td{color:#d4d4d4;border-top:1px solid #1a1a1c}
+  .dC .list{border-color:#2a2a2c;background:#0f0f10;border-radius:2px}
+  .dC .list div{color:#d4d4d4}
+  .dC .fields input{background:#0f0f10;border:1px solid #2a2a2c;color:#ededed;border-radius:2px}
+  .dC .box{background:#ffb020;color:#1a1200;border-radius:2px}
+  .dC .box.off{background:transparent;border:1px solid #3a3a3c;color:transparent}
+  .dC .bar{color:#6e6e70}
+  .dC .bar .btns a{background:transparent;border:1px solid #2a2a2c;color:#a0a0a0;border-radius:2px}
+  .dC .log{background:#0f0f10;border:1px solid #2a2a2c;color:#9c9c9c;border-radius:2px}
+
+  /* ============ D · 浅色专业（左右换位） ============ */
+  .dD{background:#f5f5f2;color:#17181a}
+  .dD .winbar{background:#ffffff;border-bottom:1px solid #e4e4e0;color:#5c5f66}
+  .dD .body{padding:12px 12px 0;gap:10px}
+  .dD .mid{flex-direction:row-reverse}
+  .dD .col.right{flex:0 0 300px}
+  .dD .banner{background:#fff;border:1px solid #e4e4e0;border-radius:10px;
+    box-shadow:0 1px 2px rgba(16,18,20,.04)}
+  .dD .banner .t{color:#17181a;font-size:18px;font-weight:600}
+  .dD .banner .s{color:#5c5f66}
+  .dD .main-btn{background:#0a84ff;color:#fff;border-radius:8px;
+    box-shadow:0 1px 2px rgba(10,132,255,.35)}
+  .dD .grid2 a{background:#fff;color:#26282c;border:1px solid #dedede;border-radius:7px}
+  .dD .grid2 a.danger{color:#d93b2b;border-color:#f0c8c2;background:#fdf4f2}
+  .dD .card{background:#fff;border:1px solid #e4e4e0;border-radius:10px;padding:10px 12px;
+    box-shadow:0 1px 2px rgba(16,18,20,.04);display:flex;flex-direction:column;gap:6px;min-height:0}
+  .dD .col.right .card{flex:1}
+  .dD .lbl{color:#5c5f66}
+  .dD table th{color:#5c5f66;background:#fafaf8;border-bottom:1px solid #e4e4e0}
+  .dD table td{color:#26282c;border-top:1px solid #efefec}
+  .dD .list{border-color:#e4e4e0;background:#fff}
+  .dD .list div{color:#26282c}
+  .dD .list div:first-child{background:#eef5ff;color:#0a5fb0}
+  .dD .fields input{background:#fbfbf9;border:1px solid #dedede;color:#17181a}
+  .dD .box{background:#0a84ff;color:#fff}
+  .dD .box.off{background:#fff;border:1px solid #cfcfca;color:transparent}
+  .dD .bar{color:#5c5f66}
+  .dD .bar .btns a{background:#fff;border:1px solid #dedede;color:#26282c}
+  .dD .log{background:#fff;border:1px solid #e4e4e0;color:#3c3f45}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1>赛琳娜真实拉伸 1.0 · 四方向重设计预览</h1>
+  <p>同一份功能内容、同一套信息结构，四种互斥的视觉语言。请选一个方向，我再落到 Win32 代码里。</p>
+  <div class="meta">
+    <div>视觉冒险度 <b>4</b> · 功能页，信任优先</div>
+    <div>动效强度 <b>3</b> · 桌面工具不该花哨</div>
+    <div>信息密度 <b>7</b> · 一屏看全状态</div>
+    <div>契约 <b>3 秒看到模式+分辨率 / 一键切换 / 可回滚</b></div>
+  </div>
+</header>
+
+<main id="grid"></main>
+
+<script>
+const C = {
+  title: '赛琳娜真实拉伸 1.0',
+  banner: { t: '日常模式　2560x1600 @ 240Hz',
+            s: '笔记本内置屏（\\\\.\\DISPLAY1）· 点下方按钮切到 1280x882 拉伸' },
+  primary: '切到真实拉伸 1280x882 →',
+  secondary: [['只切拉伸', ''], ['只切日常', ''], ['存为日常基准', ''], ['紧急恢复', 'danger']],
+  disp: { lbl: '显示器（CCD 路径）',
+          cols: ['#', '状态', '接口', 'GDI 名', '分辨率', '位置', '显示器名', '内置'],
+          rows: [['0', '启用', 'eDP', '\\\\.\\DISPLAY1', '2560x1600@240Hz', '(0,0)', 'TL160ADMP11-0', '是']] },
+  mon: { lbl: '监视器设备（设备管理器 → 监视器）',
+         cols: ['状态', '硬件 ID', '描述', '实例 ID', '可禁用', '问题码'],
+         rows: [['已禁用', 'MONITOR\\TMX1601', '通用即插即用监视器',
+                 'DISPLAY\\TMX1601\\5&37D6328&1&UID4357', '是', '22']] },
+  set: { lbl: '可用分辨率 · \\\\.\\DISPLAY1',
+         items: ['2560x1600 · 240 Hz', '2560x1440 · 240 Hz', '2048x1536 · 240 Hz'],
+         resLbl: '拉伸分辨率', res: ['1280', '882', '0'],
+         hotLbl: '全局热键（例：Ctrl+Alt+S）', hot: 'Ctrl+Alt+S',
+         checks: [['拉伸时禁用监视器', 1], ['回日常时启用', 0], ['写日志文件', 1],
+                  ['缺分辨率开 NV 面板', 1], ['需要时自动提权', 1]] },
+  bar: { st: '就绪', admin: '管理员权限：未获得（切换时会弹 UAC）',
+         btns: ['打开 NVIDIA 控制面板', '刷新', '以管理员身份重启', '保存设置到 display.cfg'] },
+  log: ['[i] 全局热键已注册：Ctrl+Alt+S',
+        '==== 赛琳娜真实拉伸 1.0 · 显示模式切换 ====',
+        '程序目录: D:\\DisplaySwitch',
+        '拉伸目标: 1280x882  输出到 笔记本内置屏']
+};
+
+function table(d) {
+  return `<div class="lbl">${d.lbl}</div>
+    <table><thead><tr>${d.cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+    <tbody>${d.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+function settings() {
+  const s = C.set;
+  return `<div class="lbl">${s.lbl}</div>
+    <div class="list">${s.items.map(i => `<div>${i}</div>`).join('')}</div>
+    <div class="lbl">${s.resLbl}</div>
+    <div class="fields">
+      <input value="${s.res[0]}" readonly><span>×</span>
+      <input value="${s.res[1]}" readonly><span>@</span>
+      <input value="${s.res[2]}" readonly><span>Hz</span>
+    </div>
+    <div class="lbl">${s.hotLbl}</div>
+    <div class="fields"><input value="${s.hot}" readonly></div>
+    <div class="checks">${s.checks.map(([n, v]) =>
+      `<div class="ck"><span class="box ${v ? '' : 'off'}">✓</span>${n}</div>`).join('')}</div>`;
+}
+
+function shell(inner, extraCls) {
+  return `<div class="app ${extraCls}">
+    <div class="winbar">${C.title}<span class="dots">—  ▢  ✕</span></div>
+    ${inner}
+  </div>`;
+}
+
+function acts() {
+  return `<div class="acts">
+      <div class="main-btn">${C.primary}</div>
+      <div class="grid2">${C.secondary.map(([n, k]) =>
+        `<a class="${k}">${n}</a>`).join('')}</div>
+    </div>`;
+}
+
+function bar() {
+  return `<div class="bar">
+      <div class="st">${C.bar.st}<br><span style="opacity:.75">${C.bar.admin}</span></div>
+      <div class="btns">${C.bar.btns.map(b => `<a>${b}</a>`).join('')}</div>
+    </div>`;
+}
+
+function logBlock() {
+  return `<div class="log">${C.log.map(l => `<div>${l}</div>`).join('')}</div>`;
+}
+
+/* A：横幅 + 操作 + 两栏卡片 + 工具条 + 日志 */
+function layoutA() {
+  return shell(`
+    <div class="body">
+      <div class="banner"><div class="t">${C.banner.t}</div><div class="s">${C.banner.s}</div></div>
+      ${acts()}
+      <div class="mid">
+        <div class="col">
+          <div class="card">${table(C.disp)}${table(C.mon)}</div>
+        </div>
+        <div class="col right"><div class="card">${settings()}</div></div>
+      </div>
+      ${bar()}
+      ${logBlock()}
+    </div>`, 'dA');
+}
+
+/* B：左侧窄导航 + 分区线，无卡片边框 */
+function layoutB() {
+  return shell(`
+    <div class="shell">
+      <div class="rail"><i class="on">▣</i><i>▤</i><i>⚙</i></div>
+      <div class="body">
+        <div class="banner"><div class="t">${C.banner.t}</div><div class="s">${C.banner.s}</div></div>
+        ${acts()}
+        <div class="mid">
+          <div class="col"><div class="card">${table(C.disp)}${table(C.mon)}</div></div>
+          <div class="col right"><div class="card">${settings()}</div></div>
+        </div>
+        ${bar()}
+        ${logBlock()}
+      </div>
+    </div>`, 'dB');
+}
+
+/* C：顶部 HUD 条（大号等宽数字）+ 竖直分隔线分区 */
+function layoutC() {
+  return shell(`
+    <div class="hud">
+      <span class="state">日常</span>
+      <span class="num">2560 × 1600</span>
+      <span class="num" style="font-size:15px;opacity:.7">@240Hz</span>
+      <span class="sub">${C.banner.s}</span>
+    </div>
+    <div class="body">
+      ${acts()}
+      <div class="mid">
+        <div class="col"><div class="card">${table(C.disp)}${table(C.mon)}</div></div>
+        <div class="col right"><div class="card">${settings()}</div></div>
+      </div>
+      ${bar()}
+      ${logBlock()}
+    </div>`, 'dC');
+}
+
+/* D：左设置 / 右状态（列顺序对调），横幅在右栏 */
+function layoutD() {
+  return shell(`
+    <div class="body">
+      <div class="mid">
+        <div class="col"><div class="card">${settings()}</div></div>
+        <div class="col right">
+          <div class="banner"><div class="t">${C.banner.t}</div><div class="s">${C.banner.s}</div></div>
+          <div class="card" style="flex:1">${table(C.disp)}${table(C.mon)}</div>
+        </div>
+      </div>
+      ${acts()}
+      ${bar()}
+      ${logBlock()}
+    </div>`, 'dD');
+}
+
+const DIRS = [
+  { k: 'A', name: '精密桌面工具', tag: '推荐',
+    brief: 'Raycast 那一支：近黑偏冷底（#07080a）、双环边框代替阴影、正文 500 字重 + 0.2px 字距。' +
+           '彩色只在交互态出现（蓝色按钮、绿色状态）。气质像一台瑞士仪器。',
+    dna: '供体 DNA：底色 #07080A / 卡片 #101111 / 1px rgba(255,255,255,.08) 描边 / 圆角 12·6·8 / 蓝 #55B3FF',
+    build: layoutA },
+  { k: 'B', name: '工程极简', tag: '',
+    brief: 'Linear 那一支：去掉卡片盒子，改用发丝分隔线 + 左侧窄导航栏；靛紫只用于选中态。' +
+           '信息密度最高，像 IDE 的侧栏，看数据最省眼。',
+    dna: '供体 DNA：#08090A 底 / 无卡片、1px rgba(255,255,255,.06) 分隔线 / 圆角 6 / 靛紫 #7170FF',
+    build: layoutB },
+  { k: 'C', name: '终端 HUD', tag: '',
+    brief: '把「当前模式」做成顶部一条工业 HUD：等宽大号数字、全直角、琥珀色重音、' +
+           '分区靠竖线而不是卡片。像显示器 OSD 或显卡工具，最"硬核"。',
+    dna: '供体 DNA：#0A0A0B / 直角 2px / 等宽字体 + 字样间距 / 琥珀 #FFB020',
+    build: layoutC },
+  { k: 'D', name: '浅色专业', tag: '',
+    brief: '反方向：暖白底 + 白卡片 + 轻投影，布局也换掉——左设置、右状态，横幅缩到右栏顶部。' +
+           '白天或投屏演示更友好，但和"游戏工具"气质最远。',
+    dna: '供体 DNA：#F5F5F2 底 / #FFF 卡片 / 0 1px 2px 轻投影 / 圆角 10 / 蓝 #0A84FF',
+    build: layoutD }
+];
+
+const grid = document.getElementById('grid');
+grid.innerHTML = DIRS.map(d => `
+  <section class="dir">
+    <div class="dhead">
+      <div class="row">
+        <span class="k">${d.k}</span>
+        <h2>${d.name}</h2>
+        ${d.tag ? `<span class="tag">${d.tag}</span>` : ''}
+      </div>
+      <p>${d.brief}</p>
+      <div class="dna">${d.dna}</div>
+    </div>
+    <div class="stage"><div class="frame">${d.build()}</div></div>
+    <div class="pick">
+      <button data-k="${d.k}">选方向 ${d.k}</button>
+      <span>（选中后回到对话里说一声，或直接点这里再看一遍）</span>
+    </div>
+  </section>`).join('');
+
+/* 把 1060×760 的窗口按容器宽度等比缩放 */
+function fit() {
+  document.querySelectorAll('.frame').forEach(f => {
+    const s = f.clientWidth / 1060;
+    const app = f.querySelector('.app');
+    if (app) app.style.transform = 'scale(' + s + ')';
+  });
+}
+window.addEventListener('resize', fit);
+fit();
+
+/* 选择只做视觉标记，不自动推进（避免"推荐"被当成你已决定） */
+grid.addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  grid.querySelectorAll('.pick button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  b.textContent = '已标记方向 ' + b.dataset.k;
+});
+</script>
+</body>
+</html>

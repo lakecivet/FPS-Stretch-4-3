@@ -1,0 +1,40 @@
+/* cli.rc -- DisplaySwitchCLI.exe 的资源脚本
+ * 编译：windres -I src src/cli.rc -O coff -o build/cli.res
+ *
+ * 和 gui.rc 的区别：控制台版不需要自定义清单，但同样值得带图标和版本信息
+ * （右键属性里能看到版本，杀软对带版本资源的程序也更宽容一些）。
+ */
+
+/* 资源里的中文（ProductName 等）按 UTF-8 解析，否则会被当成 GBK 变乱码 */
+#pragma code_page(65001)
+
+#include <windows.h>
+#include "version.h"
+
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION    APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,APP_VERSION_BUILD
+PRODUCTVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,APP_VERSION_BUILD
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "DisplaySwitch"
+            VALUE "FileDescription",  "赛琳娜真实拉伸 1.0 (命令行版)"
+            VALUE "FileVersion",      APP_VERSION_STR
+            VALUE "InternalName",     "DisplaySwitchCLI"
+            VALUE "LegalCopyright",   "MIT License"
+            VALUE "OriginalFilename", "DisplaySwitchCLI.exe"
+            VALUE "ProductName",      APP_NAME_STR
+            VALUE "ProductVersion",   APP_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END

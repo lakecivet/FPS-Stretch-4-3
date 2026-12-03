@@ -125,6 +125,20 @@ void SetOutputSink(OutputSink sink, void* user)
 void AppendLog(const std::wstring& line)
 {
     if (!g_logEnabled || g_logPath.empty()) return;
+
+    // 简单轮转：超过 1 MB 就把现有日志改名成 DisplaySwitch.log.1（只留一份备份）。
+    // 不轮转的话，这个文件会随着每次切换一直长下去（一次切换十几行，用一年能到几 MB）。
+    static const uintmax_t kMaxLogBytes = 1024 * 1024;
+    std::error_code ec;
+    auto sz = fs::file_size(g_logPath, ec);
+    if (!ec && sz > kMaxLogBytes) {
+        fs::path old = g_logPath;
+        old += L".1";
+        std::error_code ec2;
+        fs::remove(old, ec2);                 // rename 覆盖不了已存在的文件，先删
+        fs::rename(g_logPath, old, ec2);      // 失败也无所谓，继续往原文件追加
+    }
+
     std::ofstream f(g_logPath, std::ios::binary | std::ios::app);
     if (!f) return;
     std::string s = "[" + Narrow(NowStamp()) + "] " + Narrow(line) + "\r\n";
@@ -283,8 +297,27 @@ Config LoadCfg()
             if (v.empty()) return def;
             return !(v == L"0" || LowerW(v) == L"false" || LowerW(v) == L"no" || LowerW(v) == L"off");
         };
+        // 逗号/分号/空格分隔的列表，顺序即界面展示顺序
+        auto list = [](const std::wstring& s) {
+            std::vector<std::wstring> out;
+            std::wstring cur;
+            for (wchar_t ch : s) {
+                if (ch == L',' || ch == L';' || ch == L' ' || ch == L'\t') {
+                    if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) out.push_back(cur);
+            return out;
+        };
         if      (k == L"stretch_width")       c.stretchW = num(c.stretchW);
         else if (k == L"stretch_height")      c.stretchH = num(c.stretchH);
+        else if (k == L"daily_width")         c.dailyW = num(c.dailyW);
+        else if (k == L"daily_height")        c.dailyH = num(c.dailyH);
+        else if (k == L"daily_refresh")       c.dailyHz = num(c.dailyHz);
+        else if (k == L"stretch_presets")     c.stretchPresets = list(v);
+        else if (k == L"daily_presets")       c.dailyPresets = list(v);
         else if (k == L"stretch_refresh")     c.stretchHz = num(c.stretchHz);
         else if (k == L"stretch_target") {
             std::wstring t = LowerW(v);
@@ -322,6 +355,18 @@ bool SaveCfg(const Config& c, std::wstring& err)
     body += "stretch_refresh=" + std::to_string(c.stretchHz) + "      # 0=自动取最高刷新率\r\n";
     body += "# 拉伸目标是哪块屏：internal=笔记本内置屏 / external=外接屏 / auto=自动\r\n";
     body += "stretch_target=" + Narrow(c.stretchTarget) + "\r\n";
+    body += "\r\n; ---------- 偏好分辨率（界面上的可选项，逗号分隔，顺序即展示顺序）----------\r\n";
+    {
+        auto join = [](const std::vector<std::wstring>& v) {
+            std::wstring s;
+            for (size_t i = 0; i < v.size(); ++i) { if (i) s += L","; s += v[i]; }
+            return s;
+        };
+        body += "# 真实拉伸的偏好（4:3 拉伸分辨率，先在 NVIDIA 控制面板里建好）\r\n";
+        body += "stretch_presets=" + Narrow(join(c.stretchPresets)) + "\r\n";
+        body += "# 日常的偏好（回日常时可选的分辨率）\r\n";
+        body += "daily_presets=" + Narrow(join(c.dailyPresets)) + "\r\n";
+    }
     body += "\r\n; ---------- 行为开关 ----------\r\n";
     body += "# 拉伸时是否禁用「监视器」设备节点（禁用后系统不再读 EDID，自定义分辨率才生效）\r\n";
     body += std::string("stretch_disable_monitor=") + boolStr(c.stretchDisableMonitor) + "\r\n";
@@ -1271,7 +1316,7 @@ bool RollbackTo(const Snapshot& target, const fs::path& monStateFile, std::wstri
 // 7. 各命令实现
 // ===========================================================================
 const wchar_t* kUsage =
-    L"DisplaySwitch —— 真实拉伸 / 日常 显示模式一键切换\n"
+    L"赛琳娜真实拉伸 1.0 —— 真实拉伸 / 日常 显示模式一键切换\n"
     L"\n"
     L"用法:  DisplaySwitch.exe <命令> [选项]\n"
     L"\n"
@@ -1450,6 +1495,7 @@ int CmdStatus(const Config& cfg)
     if (!ReadLive(ls)) { Out(L"[!] 无法读取当前显示配置"); return EXIT_PRECHECK; }
 
     Out(L"==== 当前状态 ====");
+    Out(Fmt(L"   程序版本 %s   目录 %s", APP_VERSION_STR_W, g_paths.dir.wstring().c_str()));
     PrintRows(ls.rows);
     PrintMonitorDevices();
 
@@ -1884,6 +1930,9 @@ int CmdStretch(const Config& cfg)
 int CmdDaily(const Config& cfg)
 {
     Out(L"== 切换回【日常】模式 ==");
+    // 界面里选了「日常偏好」时走这条：直接设成指定分辨率，不再依赖日常存档。
+    const bool hasTarget = cfg.dailyW > 0 && cfg.dailyH > 0;
+    if (hasTarget) Out(Fmt(L"   目标分辨率 %ux%u", cfg.dailyW, cfg.dailyH));
 
     Snapshot daily;
     std::wstring err;
@@ -1908,16 +1957,35 @@ int CmdDaily(const Config& cfg)
     }
     bool needEnableMon = cfg.dailyEnableMonitor && monIdx >= 0 && monDevs[monIdx].disabled;
 
-    if (haveSnap && LiveMatches(daily, before) && !needEnableMon) {
+    if (hasTarget) {
+        if (!needEnableMon && before.internalW == cfg.dailyW && before.internalH == cfg.dailyH) {
+            Out(L"[OK] 当前已经是日常模式（分辨率与偏好一致），无需切换。");
+            PrintRows(before.rows);
+            return EXIT_OK;
+        }
+    } else if (haveSnap && LiveMatches(daily, before) && !needEnableMon) {
         Out(L"[OK] 当前已经是日常模式，无需切换。");
         PrintRows(before.rows);
         return EXIT_OK;
     }
 
-    if (!haveSnap) {
+    if (!haveSnap && !hasTarget) {
         Out(L"[!] 没有找到日常配置基准（" + err + L"）");
-        Out(L"    将使用降级方案：切回扩展模式并按 daily.txt 尽量还原分辨率。");
-        Out(L"    建议本次成功后，在日常状态下执行一次:  DisplaySwitch.exe save");
+
+        // 没有基准就无从判断「日常」到底该是多少。如果当前正停在拉伸分辨率上，
+        // 任何"还原"都是瞎猜 —— 必须明确拒绝。
+        // （以前这里会走到降级分支，然后靠「内置屏还亮着」就判定成功，
+        //   于是屏幕上明明还是 1280x882，程序却报 [OK] 已回到日常，非常坑。）
+        if (before.internalActive &&
+            before.internalW == cfg.stretchW && before.internalH == cfg.stretchH) {
+            Out(Fmt(L"[X] 当前正处于拉伸分辨率 %ux%u，但本机还没有日常基准，无法判断该还原成多少。",
+                    before.internalW, before.internalH));
+            Out(L"     请先手动把分辨率改回你平时的值（右键桌面 -> 显示设置），然后执行一次：");
+            Out(L"         DisplaySwitchCLI.exe save");
+            Out(L"     建好基准之后，以后就能一键来回切了。");
+            return EXIT_PRECHECK;
+        }
+        Out(L"    将按 daily.txt 里的记录尽量还原分辨率。");
     }
 
     // 记录回滚点（万一还原失败，至少能退回当前画面）
@@ -2004,7 +2072,13 @@ int CmdDaily(const Config& cfg)
         std::vector<DisplayRow> rows = ReadReadableRows(g_paths.dailyTxt);
         if (rows.empty() && haveSnap) rows = DescribeSnapshot(daily);
         if (rows.empty()) {
-            Out(L"        没有可参考的目标分辨率，交由 Windows 自行选择。");
+            if (hasTarget) {
+                Out(L"   [i] 存档里没有可参考的分辨率，直接按偏好设置。");
+            } else {
+                Out(L"   [X] 没有可参考的目标分辨率（daily.txt 里也没有记录），无法还原。");
+                Out(L"        请手动把分辨率改回日常值，然后执行一次 save 建立基准。");
+                return EXIT_PRECHECK;
+            }
         }
         for (const auto& row : rows) {
             if (!row.active || row.gdi.empty() || row.width == 0) continue;
@@ -2021,6 +2095,27 @@ int CmdDaily(const Config& cfg)
         Sleep(cfg.settleMs);
     }
 
+    // 步骤 4：指定了日常偏好 —— 前面不管用什么方式还原，最后都按目标分辨率压一次，
+    //         这样「回日常」到底回哪个分辨率是可预期的，不受存档内容影响。
+    if (hasTarget) {
+        LiveState t;
+        ReadLive(t);
+        std::wstring gdi = t.internalGdi;
+        if (gdi.empty() || !t.internalActive) gdi = before.internalGdi;
+        if (gdi.empty()) gdi = L"\\\\.\\DISPLAY1";
+        auto avail = EnumGdiModes(gdi);
+        GdiMode pick;
+        if (!PickGdiMode(avail, cfg.dailyW, cfg.dailyH, cfg.dailyHz, pick)) {
+            Out(Fmt(L"   [!] %s 的模式表里没有 %ux%u，保持系统还原出来的分辨率。",
+                    gdi.c_str(), cfg.dailyW, cfg.dailyH));
+        } else {
+            LONG cr = ApplyGdiMode(gdi, pick);
+            Out(Fmt(L"         按偏好设为 %s -> %ux%u@%uHz : %s",
+                    gdi.c_str(), pick.w, pick.h, pick.hz, DispChangeText(cr).c_str()));
+            Sleep(cfg.settleMs);
+        }
+    }
+
     // 校验
     LiveState after;
     if (!ReadLive(after)) {
@@ -2028,10 +2123,24 @@ int CmdDaily(const Config& cfg)
         return EXIT_APPLY_FAILED;
     }
     bool ok = true;
-    if (haveSnap) {
+    if (hasTarget) {
+        // 指定了偏好就以它为准：存档可能压根不存在，也可能和偏好不是同一个分辨率
+        ok = after.internalActive &&
+             after.internalW == cfg.dailyW && after.internalH == cfg.dailyH;
+        if (!ok) {
+            Out(Fmt(L"   [!] 期望 %ux%u，实际 %ux%u。",
+                    cfg.dailyW, cfg.dailyH, after.internalW, after.internalH));
+        }
+    } else if (haveSnap) {
         ok = LiveMatches(daily, after);
     } else {
+        // 没有基准时，"内置屏还亮着"不足以说明还原成功 —— 还得确认没有停在拉伸分辨率上
         ok = after.internalActive;
+        if (ok && after.internalW == cfg.stretchW && after.internalH == cfg.stretchH) {
+            Out(Fmt(L"   [!] 画面仍停在拉伸分辨率 %ux%u，没有真正还原。",
+                    after.internalW, after.internalH));
+            ok = false;
+        }
     }
     if (!ok) {
         Out(L"[X] 校验失败：显示状态与日常基准不一致。");

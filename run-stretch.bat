@@ -1,5 +1,5 @@
 @echo off
-rem Force STRETCH mode (1280x882)
+rem Force STRETCH mode (custom resolution set in display.cfg)
 chcp 65001 >nul
 cd /d "%~dp0"
 "%~dp0DisplaySwitchCLI.exe" stretch

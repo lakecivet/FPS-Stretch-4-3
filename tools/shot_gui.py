@@ -95,15 +95,23 @@ def main():
     except OSError:
         user32.GetWindowRect(hwnd, ctypes.byref(r))
 
-    l, t = r.left - 8, r.top - 8
-    rr, bb = r.right + 8, r.bottom + 8
+    l, t = r.left, r.top
+    rr, bb = r.right, r.bottom
     w, h = rr - l, bb - t
+
+    # 优先用 PrintWindow 直接渲染窗口本身：不依赖窗口是否在最前，
+    # 也不会把用户桌面上的其它内容（浏览器之类）截进来。
+    user32.ShowWindow(wt.HWND(hwnd), 5)
+    user32.SetForegroundWindow(wt.HWND(hwnd))
+    time.sleep(0.4)
 
     hdc = user32.GetDC(0)
     mem = gdi32.CreateCompatibleDC(hdc)
     bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
     gdi32.SelectObject(mem, bmp)
-    gdi32.BitBlt(mem, 0, 0, w, h, hdc, l, t, 0x00CC0020)
+
+    PW_RENDERFULLCONTENT = 2
+    ok = user32.PrintWindow(wt.HWND(hwnd), mem, PW_RENDERFULLCONTENT)
 
     bi = BITMAPINFO()
     bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
@@ -112,14 +120,24 @@ def main():
     bi.bmiHeader.biPlanes = 1
     bi.bmiHeader.biBitCount = 32
     buf = ctypes.create_string_buffer(w * h * 4)
-    gdi32.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bi), 0)
+
+    # 验证 PrintWindow 是否真画出了东西（全黑说明失败），失败再退回屏幕抓取
+    if ok:
+        gdi32.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bi), 0)
+        dark = sum(1 for i in range(0, len(buf.raw), 4000) if buf.raw[i] > 24)
+        if dark < 5:
+            ok = 0
+
+    if not ok:
+        gdi32.BitBlt(mem, 0, 0, w, h, hdc, l, t, 0x00CC0020)
+        gdi32.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bi), 0)
 
     gdi32.DeleteObject(bmp)
     gdi32.DeleteDC(mem)
     user32.ReleaseDC(0, hdc)
 
     write_png(out, w, h, buf.raw)
-    print('saved %s (%dx%d) hwnd=%d' % (out, w, h, hwnd))
+    print('saved %s (%dx%d) hwnd=%d printwindow=%d' % (out, w, h, hwnd, ok))
     return 0
 
 

@@ -14,7 +14,7 @@
 int main(int /*argc*/, char** /*argv*/)
 {
     SetConsoleOutputCP(CP_UTF8);
-    SetConsoleTitleW(L"DisplaySwitch - 显示模式切换");
+    SetConsoleTitleW(L"赛琳娜真实拉伸 1.0");
 
     int wargc = 0;
     LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
@@ -51,7 +51,7 @@ int main(int /*argc*/, char** /*argv*/)
         return cmd.empty() ? EXIT_USAGE : EXIT_OK;
     }
 
-    AppendLog(L"--- DisplaySwitch 启动: " + cmd + (launchedElevated ? L" (elevated)" : L"") + L" ---");
+    AppendLog(L"--- 赛琳娜真实拉伸 启动: " + cmd + (launchedElevated ? L" (elevated)" : L"") + L" ---");
 
     int rc = EXIT_OK;
     if      (cmd == L"list")        rc = CmdList(cfg);

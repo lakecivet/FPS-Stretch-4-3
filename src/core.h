@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+#include "version.h"
+
 namespace fs = std::filesystem;
 
 // ---------------------------------------------------------------------------
@@ -59,6 +61,15 @@ struct Config {
     UINT32 stretchW          = 1280;
     UINT32 stretchH          = 882;
     UINT32 stretchHz         = 0;      // 0 = 自动取该分辨率下最高刷新率
+    // 「日常」的目标分辨率。0 = 按 daily.ccd / daily.txt 存档还原（老行为）；
+    // 非 0 = 明确设成这个分辨率，不用存档。
+    UINT32 dailyW            = 0;
+    UINT32 dailyH            = 0;
+    UINT32 dailyHz           = 0;
+    // 界面上的可选偏好（"1280x882" 这种），顺序即展示顺序。
+    // 故意用字符串存：以后要加新写法（比如带刷新率 "1280x882@240"）不用改结构。
+    std::vector<std::wstring> stretchPresets;
+    std::vector<std::wstring> dailyPresets;
     std::wstring stretchTarget = L"internal";  // internal | external | auto
     bool   keepExternalOnly  = true;
     UINT32 settleMs          = 1500;
@@ -66,7 +77,8 @@ struct Config {
     bool   autoElevate       = true;
     bool   openNvcpOnMissing = true;
     bool   stretchDisableMonitor = true;
-    bool   dailyEnableMonitor   = false;   // false = 按 daily.mon 存档还原（更安全）
+    bool   dailyEnableMonitor   = true;    // 与 stretchDisableMonitor 成对：拉伸关、日常开
+                                           // false = 按 daily.mon 存档还原（不出 UAC，但不恢复 EDID）
     std::wstring internalMatch;
     std::wstring monitorMatch;
     std::wstring hotkey;               // 全局热键，如 Ctrl+Alt+S；空=不注册（仅图形版用）

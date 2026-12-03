@@ -24,7 +24,7 @@ set WINDRES=Y:\msys64\ucrt64\bin\windres.exe
 if not exist "%WINDRES%" set WINDRES=windres
 
 set CXXFLAGS=-std=c++17 -O2 -DUNICODE -D_UNICODE -Wall -Wextra -Wno-unused-parameter -static -s
-set LIBS=-luser32 -lgdi32 -lshell32 -lsetupapi -lcfgmgr32
+set LIBS=-luser32 -lgdi32 -lmsimg32 -lshell32 -lsetupapi -lcfgmgr32
 
 if not exist build mkdir build
 
@@ -33,7 +33,7 @@ echo Using compiler: %GXX%
 echo.
 
 rem ---------------------------------------------------------------
-rem  [1/3] resources (manifest + icon) - GUI only
+rem  [1/3] resources (manifest + icon + version) for both targets
 rem ---------------------------------------------------------------
 set RESFILE=
 if not exist src\icon.ico (
@@ -41,12 +41,18 @@ if not exist src\icon.ico (
     where python >nul 2>nul && python tools\make_icon.py
 )
 if exist src\icon.ico (
-    echo [1/3] compiling resources src\gui.rc ...
-    "%WINDRES%" src\gui.rc -O coff -o build\gui.res
+    echo [1/3] compiling resources ...
+    "%WINDRES%" -I src src\gui.rc -O coff -o build\gui.res
     if errorlevel 1 (
-        echo [!] resource compile failed, building without resources
+        echo [!] GUI resource compile failed, building without resources
     ) else (
         set RESFILE=build\gui.res
+    )
+    "%WINDRES%" -I src src\cli.rc -O coff -o build\cli.res
+    if errorlevel 1 (
+        echo [!] CLI resource compile failed, building without resources
+    ) else (
+        set CLIRESFILE=build\cli.res
     )
 ) else (
     echo [i] no icon.ico, skipping resources ^(default system icon will be used^)
@@ -75,7 +81,11 @@ rem  [3/3] console version
 rem ---------------------------------------------------------------
 echo.
 echo [3/3] building DisplaySwitchCLI.exe ...
-"%GXX%" %CXXFLAGS% src\core.cpp src\main_cli.cpp -o DisplaySwitchCLI.exe %LIBS%
+if defined CLIRESFILE (
+    "%GXX%" %CXXFLAGS% src\core.cpp src\main_cli.cpp %CLIRESFILE% -o DisplaySwitchCLI.exe %LIBS%
+) else (
+    "%GXX%" %CXXFLAGS% src\core.cpp src\main_cli.cpp -o DisplaySwitchCLI.exe %LIBS%
+)
 if errorlevel 1 (
     echo.
     echo [!] console build FAILED

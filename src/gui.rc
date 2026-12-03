@@ -1,13 +1,50 @@
 /* gui.rc -- DisplaySwitch 图形版资源脚本
- * 编译：windres src/gui.rc -O coff -o build/gui.res
+ * 编译：windres -I src src/gui.rc -O coff -o build/gui.res
  * 用数字 ID，避免依赖 RC 的头文件定义：
- *   1  = CREATEPROCESS_MANIFEST_RESOURCE_ID / 主图标组 ID
+ *   1  = CREATEPROCESS_MANIFEST_RESOURCE_ID / 主图标组 ID / 版本信息资源 ID
  *   24 = RT_MANIFEST
  *   3  = RT_ICON（由 ICON 关键字自动生成）
  */
+
+/* 资源里的中文（ProductName 等）按 UTF-8 解析，否则会被当成 GBK 变乱码 */
+#pragma code_page(65001)
+
+#include <windows.h>
+#include "version.h"
 
 /* 应用程序清单（asInvoker + Common Controls v6 + 系统 DPI 感知） */
 1 24 "app.manifest"
 
 /* 程序图标（由 icon.ico 生成图标组，ID=1，资源管理器会采用它） */
 1 ICON "icon.ico"
+
+/* 界面壁纸（伦敦雨窗，24 位 BMP）。编进 exe，不依赖外部文件，
+   换图只改 src/wallpaper.bmp 再重编。 */
+101 RCDATA "wallpaper.bmp"
+
+/* 版本信息：资源管理器右键 -> 属性 -> 详细信息 里能看到 */
+1 VERSIONINFO
+FILEVERSION    APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,APP_VERSION_BUILD
+PRODUCTVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,APP_VERSION_BUILD
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "DisplaySwitch"
+            VALUE "FileDescription",  "赛琳娜真实拉伸 1.0 - 显示模式切换"
+            VALUE "FileVersion",      APP_VERSION_STR
+            VALUE "InternalName",     "DisplaySwitch"
+            VALUE "LegalCopyright",   "MIT License"
+            VALUE "OriginalFilename", "DisplaySwitch.exe"
+            VALUE "ProductName",      APP_NAME_STR
+            VALUE "ProductVersion",   APP_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
