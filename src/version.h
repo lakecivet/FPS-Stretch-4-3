@@ -3,11 +3,11 @@
 
 #define APP_VERSION_MAJOR  1
 #define APP_VERSION_MINOR  0
-#define APP_VERSION_PATCH  1
+#define APP_VERSION_PATCH  2
 #define APP_VERSION_BUILD  0
 
-#define APP_VERSION_STR    "1.0.1"
-#define APP_VERSION_STR_W  L"1.0.1"
+#define APP_VERSION_STR    "1.0.2"
+#define APP_VERSION_STR_W  L"1.0.2"
 
 // 对外显示名（窗口标题 / 托盘 / 关于 / 版本信息）
 // 注意：InternalName / OriginalFilename 仍然用 ASCII 的 DisplaySwitch，
