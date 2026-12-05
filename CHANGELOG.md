@@ -1,5 +1,77 @@
 # 更新日志
 
+## v1.1.0 — 2026-12-05
+
+一轮「审查驱动的版本迭代」：通读全部 5600 行后按 P0~P3 修。核心功能（切换流程）一行没动，
+改的全是判定一致性、可靠性、界面性能和可维护性。
+
+### 正确性修复（P0）
+
+- **修掉 CLI `status` 与设计铁律的矛盾**：原来按「内置屏亮着=日常」判定，
+  和 HANDOVER 4.1 的「分辨率命中偏好」矛盾 —— 内置屏拉伸玩法下 `status` 永远报「日常」。
+  现在三条路径（GUI / toggle / status）共用 core 里的同一个判定函数 `MatchesAnyPreset`。
+- **修掉「选了偏好却切到默认分辨率」的老 bug**（v1.0.x 就存在）：偏好列表里选了
+  非默认档（如 1568x1080）时，切换需要提权，程序会拉起一个全新的 `--op` 子进程干活，
+  但子进程只读得到 `display.cfg` 里的默认值，**用户选的档被悄悄丢掉**。
+  现在所选分辨率编码进操作串（`stretch@1568x1080[@hz]`）随子进程传递，
+  `DispatchOp` 解析后生效。设置窗口双击偏好切换、回日常同理。
+- **修掉监视器设备 UID 前缀误匹配**：`UID10` 会 `find` 命中 `UID100` 的实例 ID，
+  多屏机器上可能禁错设备。改成「实例 ID 末尾精确匹配」，末尾不中再退回包含匹配
+  （且要求全列表唯一，宁缺毋滥）。
+- **配置 / 存档全部原子写**：`SaveCfg`、`SaveSnapshotFile`、`WriteReadable`、
+  `SaveMonitorStateFile` 改为「写 `.tmp` → rename 覆盖」。原来 trunc 直写，
+  中途崩溃/断电会把 daily.ccd 截成半截，日常基准直接损坏。
+- **拉伸前回滚点写入后校验读回**：刚写完读不回来就中止切换（盲飞比拒绝切换更危险）。
+- **日志文件加锁**：GUI 操作线程和界面线程并发 append 同一文件，会交错。
+- **配置数值校验**：非法数字不再静默按 0 处理，打警告回退默认值；
+  支持行内注释（`stretch_refresh=0  # 0=自动`）；`settle_ms` 加 10s 上限，
+  `--settle=` 同步 clamp，手抖填个天文数字不会把切换卡死几分钟。
+
+### 功能缺口与 UX（P1）
+
+- **GUI 补上「保存日常基准」和「紧急恢复」入口**（主菜单 + 托盘菜单）。
+  原来 save 只剩 CLI，而 LUID 重映射失败等流程的提示语却让用户「重新执行 save」——
+  GUI 用户无路可走。
+- **display.cfg 热重载**：手改配置文件后点「刷新状态」立即生效，不用重启
+  （偏好设置窗口开着时不重读，避免覆盖改到一半的内容）。兑现了配置文件注释里的承诺。
+- **启动自愈**：切换中途崩溃/断电会让「监视器」设备持久停在禁用态。
+  GUI 启动时检测到「设备被禁 + 当前不在拉伸模式」会弹窗询问一键恢复，
+  走新命令 `enablemon`（CLI 也可直接调：`DisplaySwitchCLI.exe enablemon`）。
+- **刷新移入工作线程**：CCD 查询 / SetupAPI 枚举 / EnumDisplaySettings 不再卡 UI 线程。
+- **外接屏模式下偏好高亮判断选对屏**：原来写死用内置屏分辨率比对。
+- **点 X 收到托盘而不是退出**：真正退出走托盘/菜单的「退出」；
+  已是拉伸时点「切换」按钮、已是日常时点「回到日常」不再弹菜单，改为日志指路。
+- 设置窗口新增第 7 个复选框「拉伸时只保留一块屏」，`keep_external_only` 从此可以从
+  界面改回（原来勾了外接屏就被悄悄永久关掉）。
+
+### 性能（P2）
+
+- **父窗口底合成缓存**：壁纸 + 压暗层 + 卡片 + 描边只画一次存进缓存位图，
+  hover 按钮/勾选框翻转这类小面积失效直接从缓存贴对应区域。
+  原来每 hover 一次都 HALFTONE 拉伸整张壁纸 + 重画全部卡片。
+- **图标降采样缓存**：盒式平均结果按（图标 × 目标尺寸）缓存，hover 翻色只换颜色。
+- 模式去重从 O(n²) 改哈希（`EnumGdiModes` / `ListResolutions` / `CmdList`）。
+
+### 可维护性（P3）
+
+- **版本号统一走 `version.h`**：窗口/托盘/日志/设置窗口标题、CLI 控制台标题、
+  `kUsage`、VERSIONINFO 全部引用宏。原来 `L"...1.0"` 硬编码 6 处，改版本必漏。
+- **`kUsage` 里 exe 名写错**（`DisplaySwitch.exe` → `DisplaySwitchCLI.exe`）已修正，
+  另有多处提示文本里的 exe 名一并纠正。
+- **死代码清理**：14 个废弃控件 ID、空函数 `SyncCfgFromUI/SyncUIToCfg`、
+  `CmdOpenNvcp` 的死数组、`RunOp` 的死参数、重复的剪贴板实现。
+- **单测**：`tests/test_core.cpp` 覆盖 `ParsePreset` / `MatchesAnyPreset` /
+  `QuoteArg` / `TrimW` / `Fmt`，`build.bat` 会自动编译并运行。
+- **CI**：`.github/workflows/build.yml`，push/PR 自动编译 GUI+CLI+跑单测。
+- **QuoteArg 按 Windows 规则转义**：尾反斜杠 + 引号的边界情况不再解析错。
+- **exe 瘦身 3.75MB → 2.21MB**：壁纸 BMP（2.1MB）换成优化 PNG（609KB），
+  资源内嵌，运行时 GDI+ 解码（`gdiplus.dll` 系统自带），解码失败退纯色底。
+
+### 已知遗留
+
+- 外接屏路径（`SDC_TOPOLOGY_EXTERNAL` / `ApplyDeactivateInternal`）依然没有硬件实测，
+  干跑双保险（`SDC_VALIDATE` + `CDS_TEST`）保留，AMD/Intel 未验证 —— 维持 HANDOVER 结论。
+
 ## v1.0.2 — 2026-12-03
 
 ### 换图标

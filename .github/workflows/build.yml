@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Compile resources
+        run: |
+          mkdir -p build
+          windres -I src src/gui.rc -O coff -o build/gui.res
+          windres -I src src/cli.rc -O coff -o build/cli.res
+
+      - name: Build GUI
+        run: |
+          g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -Wall -Wextra -Wno-unused-parameter \
+            -static -s -mwindows -municode \
+            src/core.cpp src/main_gui.cpp build/gui.res -o DisplaySwitch.exe \
+            -luser32 -lgdi32 -lmsimg32 -lshell32 -lsetupapi -lcfgmgr32 -lcomctl32 -lole32 -lgdiplus
+
+      - name: Build CLI
+        run: |
+          g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -Wall -Wextra -Wno-unused-parameter \
+            -static -s \
+            src/core.cpp src/main_cli.cpp build/cli.res -o DisplaySwitchCLI.exe \
+            -luser32 -lgdi32 -lshell32 -lsetupapi -lcfgmgr32
+
+      - name: Unit tests
+        run: |
+          g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -Wall -Wextra -Wno-unused-parameter \
+            tests/test_core.cpp src/core.cpp -o build/test_core.exe \
+            -luser32 -lgdi32 -lmsimg32 -lshell32 -lsetupapi -lcfgmgr32
+          ./build/test_core.exe
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DisplaySwitch-win64
+          path: |
+            DisplaySwitch.exe
+            DisplaySwitchCLI.exe

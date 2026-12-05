@@ -161,9 +161,15 @@ std::wstring TrimW(const std::wstring& s);
 std::wstring LowerW(std::wstring s);
 std::wstring Fmt(const wchar_t* fmt, ...);
 std::wstring NowStamp();
+std::wstring QuoteArg(const std::wstring& s);   // Windows 命令行参数转义（提权拉起子进程用）
 void         Out(const std::wstring& line);
 void         OutRaw(const std::wstring& line);
 void         AppendLog(const std::wstring& line);   // 只写日志文件，不输出
+
+// "1280x882" / "1280*882" / "1280 x 882" / "1280x882@240" -> 宽高刷新率
+bool ParsePreset(const std::wstring& s, UINT32& w, UINT32& h, UINT32& hz);
+// 当前分辨率是否命中偏好列表里任意一条（模式判定唯一依据，见 HANDOVER 4.1）
+bool MatchesAnyPreset(const std::vector<std::wstring>& list, UINT32 w, UINT32 h);
 
 // 显示器匹配关键字（必须在任何显示器枚举之前调用）
 void SetConfigMatches(const std::wstring& internalMatch, const std::wstring& monitorMatch);
@@ -206,6 +212,7 @@ int CmdSave(const Config& cfg, bool force);
 int CmdStatus(const Config& cfg);
 int CmdEmergentlyRestore();
 int CmdOpenNvcp();
+int CmdEnableMonitors(const Config& cfg);   // 启用所有被禁用的「监视器」设备（切换中断后的自愈）
 
 // ---------------------------------------------------------------------------
 // 提权

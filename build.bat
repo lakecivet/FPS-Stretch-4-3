@@ -25,6 +25,8 @@ if not exist "%WINDRES%" set WINDRES=windres
 
 set CXXFLAGS=-std=c++17 -O2 -DUNICODE -D_UNICODE -Wall -Wextra -Wno-unused-parameter -static -s
 set LIBS=-luser32 -lgdi32 -lmsimg32 -lshell32 -lsetupapi -lcfgmgr32
+rem GUI 额外需要：comctl32（列表/按钮）、ole32（GDI+ 流）、gdiplus（PNG 壁纸解码）
+set GUILIBS=%LIBS% -lcomctl32 -lole32 -lgdiplus
 
 if not exist build mkdir build
 
@@ -64,9 +66,9 @@ rem ---------------------------------------------------------------
 echo.
 echo [2/3] building DisplaySwitch.exe ^(GUI^) ...
 if defined RESFILE (
-    "%GXX%" %CXXFLAGS% -mwindows -municode src\core.cpp src\main_gui.cpp %RESFILE% -o DisplaySwitch.exe %LIBS% -lcomctl32
+    "%GXX%" %CXXFLAGS% -mwindows -municode src\core.cpp src\main_gui.cpp %RESFILE% -o DisplaySwitch.exe %GUILIBS%
 ) else (
-    "%GXX%" %CXXFLAGS% -mwindows -municode src\core.cpp src\main_gui.cpp -o DisplaySwitch.exe %LIBS% -lcomctl32
+    "%GXX%" %CXXFLAGS% -mwindows -municode src\core.cpp src\main_gui.cpp -o DisplaySwitch.exe %GUILIBS%
 )
 if errorlevel 1 (
     echo.
@@ -91,6 +93,18 @@ if errorlevel 1 (
     echo [!] console build FAILED
     pause
     exit /b 1
+)
+
+rem ---------------------------------------------------------------
+rem  [3b/3] unit tests (best effort, failure doesn't block the build)
+rem ---------------------------------------------------------------
+echo.
+echo [3b/3] building unit tests ...
+"%GXX%" %CXXFLAGS% tests\test_core.cpp src\core.cpp -o build\test_core.exe %LIBS% -lgdi32 -luser32
+if errorlevel 1 (
+    echo [!] test build failed, skipping test run
+) else (
+    build\test_core.exe
 )
 
 echo.

@@ -14,6 +14,8 @@
 #include <ctime>
 #include <cwchar>
 #include <fstream>
+#include <mutex>
+#include <unordered_set>
 
 // ---------------------------------------------------------------------------
 // 0. 常量兜底（老版本头文件可能没定义）
@@ -75,14 +77,52 @@ std::wstring LowerW(std::wstring s)
     return s;
 }
 
+// 把 "1280x882" 解析成宽高（也容忍 "1280*882" / "1280 x 882" / 带 @刷新率 的写法）
+bool ParsePreset(const std::wstring& s, UINT32& w, UINT32& h, UINT32& hz)
+{
+    w = h = 0; hz = 0;
+    const wchar_t* p = s.c_str();
+    wchar_t* e = nullptr;
+    unsigned long a = wcstoul(p, &e, 10);
+    if (e == p || a == 0) return false;
+    while (*e && !iswdigit(*e)) ++e;
+    if (!*e) return false;
+    unsigned long b = wcstoul(e, &e, 10);
+    if (b == 0) return false;
+    w = (UINT32)a; h = (UINT32)b;
+    while (*e && !iswdigit(*e)) ++e;
+    if (*e) hz = (UINT32)wcstoul(e, &e, 10);
+    return true;
+}
+
+bool MatchesAnyPreset(const std::vector<std::wstring>& list, UINT32 w, UINT32 h)
+{
+    for (const auto& s : list) {
+        UINT32 pw = 0, ph = 0, phz = 0;
+        if (ParsePreset(s, pw, ph, phz) && pw == w && ph == h) return true;
+    }
+    return false;
+}
+
+// Windows 参数解析规则：反斜杠只有在引号前才需要成对转义，
+// 所以要按「连续反斜杠段 + 紧跟的是不是引号」来决定输出几个反斜杠。
 std::wstring QuoteArg(const std::wstring& s)
 {
     std::wstring out = L"\"";
+    size_t bs = 0;
     for (wchar_t c : s) {
-        if (c == L'"') out += L'\\';
-        out += c;
+        if (c == L'\\') { ++bs; continue; }
+        if (c == L'"') {
+            out.append(bs * 2 + 1, L'\\');
+            out += L'"';
+            bs = 0;
+        } else {
+            if (bs) { out.append(bs, L'\\'); bs = 0; }
+            out += c;
+        }
     }
-    out += L"\"";
+    out.append(bs * 2, L'\\');
+    out += L'"';
     return out;
 }
 
@@ -125,6 +165,10 @@ void SetOutputSink(OutputSink sink, void* user)
 void AppendLog(const std::wstring& line)
 {
     if (!g_logEnabled || g_logPath.empty()) return;
+
+    // GUI 的操作线程和界面线程会同时往这里写，必须串行化
+    static std::mutex logMutex;
+    std::lock_guard<std::mutex> lk(logMutex);
 
     // 简单轮转：超过 1 MB 就把现有日志改名成 DisplaySwitch.log.1（只留一份备份）。
     // 不轮转的话，这个文件会随着每次切换一直长下去（一次切换十几行，用一年能到几 MB）。
@@ -280,6 +324,7 @@ Config LoadCfg()
     Config c;
     std::ifstream f(g_paths.cfg, std::ios::binary);
     if (!f) return c;
+    std::vector<std::wstring> warns;
     std::string line;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -289,9 +334,20 @@ Config LoadCfg()
         if (eq == std::wstring::npos) continue;
         std::wstring k = LowerW(TrimW(w.substr(0, eq)));
         std::wstring v = TrimW(w.substr(eq + 1));
+        // 允许行内注释：stretch_refresh=0   # 0=自动取最高刷新率
+        size_t hash = v.find(L'#');
+        if (hash != std::wstring::npos) v = TrimW(v.substr(0, hash));
         auto num = [&](UINT32 def) -> UINT32 {
             if (v.empty()) return def;
-            return (UINT32)_wtoi(v.c_str());
+            wchar_t* end = nullptr;
+            unsigned long r = wcstoul(v.c_str(), &end, 10);
+            while (*end && iswspace(*end)) ++end;
+            if (*end || r > 0xFFFFFFFFul) {
+                warns.push_back(Fmt(L"%s=\"%s\" 不是有效数字，按默认值 %u 处理",
+                                    k.c_str(), v.c_str(), def));
+                return def;
+            }
+            return (UINT32)r;
         };
         auto flag = [&](bool def) -> bool {
             if (v.empty()) return def;
@@ -336,7 +392,37 @@ Config LoadCfg()
         else if (k == L"daily_enable_monitor")    c.dailyEnableMonitor = flag(c.dailyEnableMonitor);
     }
     if (c.settleMs < 200) c.settleMs = 200;
+    if (c.settleMs > 10000) c.settleMs = 10000;   // 手抖填个天文数字会把切换卡死几分钟
+    if (c.stretchW == 0 || c.stretchH == 0) {
+        warns.push_back(Fmt(L"拉伸分辨率 %ux%u 无效，按默认 1280x882 处理", c.stretchW, c.stretchH));
+        c.stretchW = 1280; c.stretchH = 882;
+    }
+    for (const auto& w : warns) Out(L"[!] 配置警告: " + w);
     return c;
+}
+
+// 先写临时文件再 rename 覆盖。直接 trunc 写的话，进程中途崩/断电会把
+// display.cfg 或 daily.ccd 截成半截 —— 日常基准一旦损坏，「回日常」就瞎了。
+static bool WriteFileAtomic(const fs::path& file, const std::string& data, std::wstring& err)
+{
+    fs::path tmp = file;
+    tmp += L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) { err = L"无法写入临时文件: " + tmp.wstring(); return false; }
+        f.write(data.data(), (std::streamsize)data.size());
+        f.close();
+        if (!f) { err = L"写入临时文件失败（磁盘满或只读）: " + tmp.wstring(); return false; }
+    }
+    std::error_code ec;
+    fs::remove(file, ec);                 // rename 在 Windows 上覆盖不了已存在文件，先删
+    fs::rename(tmp, file, ec);
+    if (ec) {
+        err = L"替换文件失败: " + file.wstring() + L" (" + Widen(ec.message()) + L")";
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 // 把配置写回 display.cfg（图形版「保存设置」用）。
@@ -384,12 +470,7 @@ bool SaveCfg(const Config& c, std::wstring& err)
     body += "# 手工指定要禁用/启用的监视器设备关键字（留空=自动匹配）\r\n";
     body += "monitor_match=" + Narrow(c.monitorMatch) + "\r\n";
 
-    std::ofstream f(g_paths.cfg, std::ios::binary | std::ios::trunc);
-    if (!f) { err = L"无法写入配置文件: " + g_paths.cfg.wstring(); return false; }
-    f.write(body.data(), (std::streamsize)body.size());
-    if (!f) { err = L"写入配置文件失败（磁盘满或只读）"; return false; }
-    f.close();
-    return true;
+    return WriteFileAtomic(g_paths.cfg, body, err);
 }
 
 // 图形版 / 控制台版统一的启动初始化
@@ -618,12 +699,10 @@ bool SaveSnapshotFile(const fs::path& file, const Snapshot& s, std::wstring& err
     if (mbytes) memcpy(payload.data() + pbytes, s.modes.data(), mbytes);
     hd.payloadHash = payload.empty() ? 0 : Fnv1a(payload.data(), payload.size());
 
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    if (!f) { err = L"无法写入文件: " + file.wstring(); return false; }
-    f.write((const char*)&hd, sizeof(hd));
-    if (!payload.empty()) f.write((const char*)payload.data(), (std::streamsize)payload.size());
-    if (!f) { err = L"写入存档失败: " + file.wstring(); return false; }
-    return true;
+    std::string blob;
+    blob.append((const char*)&hd, sizeof(hd));
+    blob.append((const char*)payload.data(), payload.size());
+    return WriteFileAtomic(file, blob, err);
 }
 
 // --- 适配器 LUID 重映射 -----------------------------------------------------
@@ -805,8 +884,8 @@ void WriteReadable(const fs::path& file, const Snapshot& s, const std::wstring& 
     txt += "raw.paths=" + std::to_string(s.paths.size()) + "\r\n";
     txt += "raw.modes=" + std::to_string(s.modes.size()) + "\r\n";
 
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    if (f) f.write(txt.data(), (std::streamsize)txt.size());
+    std::wstring err2;
+    (void)WriteFileAtomic(file, txt, err2);   // 可读说明只是给人看的，失败不影响流程
 }
 
 // 从可读说明里读取「日常配置」的期望分辨率（用于降级恢复）
@@ -862,20 +941,19 @@ std::vector<DisplayRow> ReadReadableRows(const fs::path& file)
 std::vector<GdiMode> EnumGdiModes(const std::wstring& gdiName)
 {
     std::vector<GdiMode> out;
+    std::unordered_set<uint64_t> seen;
     DEVMODEW dm{};
     dm.dmSize = sizeof(DEVMODEW);
     for (DWORD i = 0; EnumDisplaySettingsExW(gdiName.c_str(), i, &dm, 0); ++i) {
         if (dm.dmBitsPerPel < 16) continue;
-        bool dup = false;
-        for (const auto& m : out) {
-            if (m.w == dm.dmPelsWidth && m.h == dm.dmPelsHeight &&
-                m.hz == dm.dmDisplayFrequency && m.bpp == dm.dmBitsPerPel) { dup = true; break; }
-        }
-        if (dup) continue;
+        UINT32 hz = dm.dmDisplayFrequency;
+        if (hz == 0) hz = 60;   // 0/1 表示“默认”
+        uint64_t key = ((uint64_t)dm.dmPelsWidth << 48) | ((uint64_t)dm.dmPelsHeight << 24)
+                     | ((uint64_t)(dm.dmBitsPerPel & 0xFFFF) << 8) | (hz & 0xFF);
+        if (!seen.insert(key).second) continue;
         GdiMode m;
         m.w = dm.dmPelsWidth; m.h = dm.dmPelsHeight;
-        m.bpp = dm.dmBitsPerPel; m.hz = dm.dmDisplayFrequency;
-        if (m.hz == 0) m.hz = 60;   // 0/1 表示“默认”
+        m.bpp = dm.dmBitsPerPel; m.hz = hz;
         out.push_back(m);
         if (i > 4000) break;
     }
@@ -1023,11 +1101,23 @@ int MatchMonitorDev(const std::vector<MonitorDev>& devs, const DisplayRow& row)
             }
         }
     }
-    // 3) 设备实例 ID 末尾的 UID<数字> 通常就是 CCD 的 target id
+    // 3) 设备实例 ID 末尾的 UID<数字> 通常就是 CCD 的 target id。
+    //    必须匹配「末尾」：UID10 用 find 会命中 UID100 的实例 ID，
+    //    多屏机器上会把禁用命令下到错误的设备上。
     if (row.targetId) {
-        std::wstring uidTag = LowerW(L"UID" + std::to_wstring(row.targetId));
+        std::wstring tag = LowerW(L"uid" + std::to_wstring(row.targetId));
+        int hit = -1;
+        for (size_t i = 0; i < devs.size(); ++i) {
+            std::wstring iid = LowerW(devs[i].instanceId);
+            size_t p = iid.rfind(tag);
+            if (p != std::wstring::npos && p + tag.size() == iid.size()) { hit = (int)i; break; }
+        }
+        if (hit >= 0) return hit;
+        // 末尾匹配没中就退回包含匹配，但要求全列表唯一，宁缺毋滥
+        int matches = 0;
         for (size_t i = 0; i < devs.size(); ++i)
-            if (LowerW(devs[i].instanceId).find(uidTag) != std::wstring::npos) return (int)i;
+            if (LowerW(devs[i].instanceId).find(tag) != std::wstring::npos) { hit = (int)i; ++matches; }
+        if (matches == 1) return hit;
     }
     // 4) 只有一块监视器设备时直接用
     if (devs.size() == 1) return 0;
@@ -1058,12 +1148,13 @@ bool SetMonitorDisabled(const MonitorDev& m, bool disable, std::wstring& err)
 // --- 监视器状态的存档（纯文本，一行一个设备）---
 bool SaveMonitorStateFile(const fs::path& f, const std::vector<MonitorDev>& devs, std::wstring& err)
 {
-    std::ofstream out(f, std::ios::binary | std::ios::trunc);
-    if (!out) { err = L"无法写入 " + f.wstring(); return false; }
-    out << "# DisplaySwitch 监视器设备状态存档\r\n";
-    out << "# 每行: 设备实例ID|是否已禁用(1/0)\r\n";
-    for (const auto& d : devs) out << Narrow(d.instanceId) << "|" << (d.disabled ? 1 : 0) << "\r\n";
-    return true;
+    std::string txt;
+    txt += "# DisplaySwitch 监视器设备状态存档\r\n";
+    txt += "# 每行: 设备实例ID|是否已禁用(1/0)\r\n";
+    for (const auto& d : devs) {
+        txt += Narrow(d.instanceId) + "|" + (d.disabled ? "1" : "0") + "\r\n";
+    }
+    return WriteFileAtomic(f, txt, err);
 }
 
 std::vector<std::pair<std::wstring, bool>> LoadMonitorStateFile(const fs::path& f)
@@ -1313,9 +1404,9 @@ bool RollbackTo(const Snapshot& target, const fs::path& monStateFile, std::wstri
 // 7. 各命令实现
 // ===========================================================================
 const wchar_t* kUsage =
-    L"赛琳娜真实拉伸 1.0 —— 真实拉伸 / 日常 显示模式一键切换\n"
+    L"赛琳娜真实拉伸 " APP_VERSION_STR_W L" —— 真实拉伸 / 日常 显示模式一键切换\n"
     L"\n"
-    L"用法:  DisplaySwitch.exe <命令> [选项]\n"
+    L"用法:  DisplaySwitchCLI.exe <命令> [选项]\n"
     L"\n"
     L"命令:\n"
     L"  list         列出所有显示器、当前分辨率与已保存的日常配置\n"
@@ -1325,8 +1416,9 @@ const wchar_t* kUsage =
     L"               别名: go / on\n"
     L"  daily        还原日常模式（内置屏 2560x1600 等）\n"
     L"               别名: back / off / restore\n"
-    L"  toggle       智能切换：内置屏亮着 -> 拉伸；内置屏关着 -> 日常\n"
+    L"  toggle       智能切换：按当前分辨率判断往哪边切\n"
     L"  status       查看当前状态与配置是否一致\n"
+    L"  enablemon    启用所有被禁用的「监视器」设备（切换中断后的自愈）\n"
     L"  emergency    紧急恢复：从 rollback.ccd 强制还原（黑屏自救用）\n"
     L"  nvcp         打开 NVIDIA 控制面板（手工新建自定义分辨率）\n"
     L"  where        打印程序目录与各文件位置\n"
@@ -1399,9 +1491,10 @@ int CmdList(const Config& cfg)
         auto modes = EnumGdiModes(d.gdi);
         std::wstring line = L"  " + d.gdi + L" (" + d.monitor + L"): ";
         std::vector<std::wstring> uniq;
+        std::unordered_set<std::wstring> seen;
         for (const auto& m : modes) {
             std::wstring t = Fmt(L"%ux%u", m.w, m.h);
-            if (std::find(uniq.begin(), uniq.end(), t) == uniq.end()) uniq.push_back(t);
+            if (seen.insert(t).second) uniq.push_back(t);
         }
         size_t show = uniq.size() < 40 ? uniq.size() : 40;
         for (size_t i = 0; i < show; ++i) line += uniq[i] + (i + 1 < show ? L" " : L"");
@@ -1426,7 +1519,7 @@ int CmdList(const Config& cfg)
     if (LoadSnapshotFile(g_paths.dailySnap, d, err)) {
         PrintRows(DescribeSnapshot(d));
     } else {
-        Out(L"  (尚未保存)  请先在“日常模式”下执行:  DisplaySwitch.exe save");
+        Out(L"  (尚未保存)  请先在“日常模式”下执行:  DisplaySwitchCLI.exe save");
     }
 
     PrintMonitorDevices();
@@ -1496,9 +1589,17 @@ int CmdStatus(const Config& cfg)
     PrintRows(ls.rows);
     PrintMonitorDevices();
 
-    std::wstring mode;
-    if (ls.internalActive) mode = L"日常（内置屏处于启用状态）";
-    else                  mode = L"拉伸（内置屏已禁用）";
+    // 模式判定与 GUI / toggle 保持同一条铁律（HANDOVER 4.1）：
+    // 只看「当前分辨率是否命中拉伸偏好」，绝不用「内置屏是否亮着」判断 ——
+    // 内置屏拉伸的玩法里内置屏全程都是亮的，那条件永远成立。
+    std::wstring tgt = cfg.stretchTarget;
+    if (tgt == L"auto") tgt = (ls.externalActive > 0) ? L"external" : L"internal";
+    UINT32 mw = (tgt == L"internal") ? ls.internalW : ls.externalW;
+    UINT32 mh = (tgt == L"internal") ? ls.internalH : ls.externalH;
+    bool isStretch = MatchesAnyPreset(cfg.stretchPresets, mw, mh);
+    std::wstring mode = isStretch
+        ? Fmt(L"拉伸（%s %ux%u 命中拉伸偏好）", tgt == L"internal" ? L"内置屏" : L"外接屏", mw, mh)
+        : Fmt(L"日常（%s %ux%u 未命中拉伸偏好）", tgt == L"internal" ? L"内置屏" : L"外接屏", mw, mh);
     Out(L"  判定: " + mode);
 
     // 与日常基准对比
@@ -1561,10 +1662,6 @@ int CmdEmergentlyRestore()
 int CmdOpenNvcp()
 {
     Out(L"正在打开 NVIDIA 控制面板 ...");
-    const wchar_t* tries[] = {
-        L"nvcplui.exe",
-        L"explorer.exe",
-    };
     // 1) 传统 Win32 控制面板
     HINSTANCE h = ShellExecuteW(nullptr, L"open", L"nvcplui.exe", nullptr, nullptr, SW_SHOWNORMAL);
     if ((INT_PTR)h > 32) return EXIT_OK;
@@ -1575,8 +1672,44 @@ int CmdOpenNvcp()
     if ((INT_PTR)h2 > 32) return EXIT_OK;
     Out(L"[!] 没能自动打开 NVIDIA 控制面板。请手工打开：");
     Out(L"    桌面右键 -> NVIDIA 控制面板 -> 显示 -> 更改分辨率 -> 自定义");
-    (void)tries;
     return EXIT_PRECHECK;
+}
+
+// 启用所有被禁用的「监视器」设备。
+// 用途：切换中途崩溃/断电会让设备残留禁用（CM_Disable 是持久化的），
+//       GUI 启动自检发现这种情况时引导用户跑这一条。
+int CmdEnableMonitors(const Config& cfg)
+{
+    (void)cfg;
+    Out(L"== 启用所有被禁用的「监视器」设备 ==");
+    std::vector<MonitorDev> devs = EnumMonitorDevices();
+    int enabled = 0, failed = 0;
+    bool needAdmin = false;
+    for (const auto& d : devs) {
+        if (!d.disabled) continue;
+        Out(L"   启用 " + d.instanceId + L" ...");
+        std::wstring e;
+        if (SetMonitorDisabled(d, false, e)) {
+            ++enabled;
+            Out(L"         已启用");
+        } else {
+            ++failed;
+            Out(L"   [X] " + e);
+            if (e.find(L"管理员") != std::wstring::npos) needAdmin = true;
+        }
+    }
+    if (enabled == 0 && failed == 0) {
+        Out(L"[OK] 没有发现被禁用的监视器设备，无需处理。");
+        return EXIT_OK;
+    }
+    Out(Fmt(L"[OK] 已启用 %d 个，失败 %d 个。", enabled, failed));
+    if (failed > 0) {
+        Out(L"[i] 失败的设备不影响本次流程；可稍后重试或到设备管理器手工启用。");
+        if (needAdmin) return EXIT_ELEVATION;
+        return EXIT_APPLY_FAILED;
+    }
+    Sleep(800);
+    return EXIT_OK;
 }
 
 // ===========================================================================
@@ -1650,9 +1783,10 @@ bool WriteRollbackPoint(std::wstring& err)
 std::wstring ListResolutions(const std::vector<GdiMode>& modes, size_t maxShow)
 {
     std::vector<std::wstring> uniq;
+    std::unordered_set<std::wstring> seen;
     for (const auto& m : modes) {
         std::wstring t = Fmt(L"%ux%u", m.w, m.h);
-        if (std::find(uniq.begin(), uniq.end(), t) == uniq.end()) uniq.push_back(t);
+        if (seen.insert(t).second) uniq.push_back(t);
     }
     std::wstring s;
     for (size_t i = 0; i < uniq.size() && i < maxShow; ++i) { if (!s.empty()) s += L" "; s += uniq[i]; }
@@ -1750,7 +1884,11 @@ int CmdStretch(const Config& cfg)
         return EXIT_PRECHECK;
     }
     Snapshot rollback;
-    LoadSnapshotFile(g_paths.rollbackSnap, rollback, err);
+    if (!LoadSnapshotFile(g_paths.rollbackSnap, rollback, err)) {
+        // 刚写完就读不回来，说明文件有问题，继续切等于盲飞 —— 宁可拒绝
+        Out(L"[!] 回滚点写入后校验失败（" + err + L"），中止切换。");
+        return EXIT_PRECHECK;
+    }
 
     int totalSteps = 1 + (needDisable ? 1 : 0) + (needDisableMon ? 1 : 0);
     int step = 1;
@@ -2177,7 +2315,7 @@ int CmdDaily(const Config& cfg)
     if (!ok) {
         Out(L"[X] 校验失败：显示状态与日常基准不一致。");
         if (!after.internalActive) Out(L"     笔记本内置屏仍未恢复。");
-        Out(L"     可尝试: (1) 按 Win+P 选择“扩展”；(2) 运行  DisplaySwitch.exe emergency；(3) 重启。");
+        Out(L"     可尝试: (1) 按 Win+P 选择“扩展”；(2) 运行  DisplaySwitchCLI.exe emergency；(3) 重启。");
         return EXIT_APPLY_FAILED;
     }
 

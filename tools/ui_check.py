@@ -22,7 +22,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, 'build')
 EXE = os.path.join(ROOT, 'DisplaySwitch.exe')
 
-IDC_BTN_MENU = 1034
+IDC_BTN_MENU = 1020
+IDC_LB_DAILY = 1023
+IDC_SET_CHK_EXTERNAL = 1038
+IDC_SET_APPLY = 1040
 WM_COMMAND = 0x0111
 WM_CLOSE = 0x0010
 WM_CANCELMODE = 0x001F
@@ -158,9 +161,9 @@ def main():
                 shot_window(sw, 'ui_settings')
 
         elif scene == 'applydaily':
-            lb = user32.GetDlgItem(hwnd, 1037)          # IDC_LB_DAILY
+            lb = user32.GetDlgItem(hwnd, IDC_LB_DAILY)     # IDC_LB_DAILY
             user32.SendMessageW(lb, 0x0186, 0, 0)       # LB_SETCURSEL 0
-            user32.SendMessageW(hwnd, WM_COMMAND, (1 << 16) | 1037, 0)  # LBN_SELCHANGE
+            user32.SendMessageW(hwnd, WM_COMMAND, (1 << 16) | IDC_LB_DAILY, 0)  # LBN_SELCHANGE
             time.sleep(4.0)
             user32.PostMessageW(hwnd, WM_COMMAND, 2010, 0)   # 打开日志
             time.sleep(1.0)
@@ -173,12 +176,12 @@ def main():
             time.sleep(1.0)
             sw = user32.FindWindowW('DisplaySwitchSetWnd', None)
             print('settings wnd =', sw)
-            ck = user32.GetDlgItem(sw, 1052)                 # IDC_SET_CHK_EXTERNAL
+            ck = user32.GetDlgItem(sw, IDC_SET_CHK_EXTERNAL) # IDC_SET_CHK_EXTERNAL
             print('checkbox =', ck)
             user32.PostMessageW(ck, BM_CLICK, 0, 0)          # 勾上
             time.sleep(0.4)
             shot_window(sw, 'ui_set_ext')
-            user32.PostMessageW(sw, WM_COMMAND, 1053, 0)     # 保存并关闭
+            user32.PostMessageW(sw, WM_COMMAND, IDC_SET_APPLY, 0)  # 保存并关闭
             time.sleep(1.2)
 
         elif scene == 'sel':
@@ -202,7 +205,8 @@ def main():
             user32.PostMessageW(hwnd, WM_CANCELMODE, 0, 0)
             time.sleep(0.3)
     finally:
-        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        # v1.1.0 起 WM_CLOSE 只是「收到托盘」，必须发 IDM_EXIT 才真正退出
+        user32.PostMessageW(hwnd, WM_COMMAND, 2003, 0)   # IDM_EXIT
         time.sleep(0.3)
         if p:
             try:

@@ -14,7 +14,7 @@
 int main(int /*argc*/, char** /*argv*/)
 {
     SetConsoleOutputCP(CP_UTF8);
-    SetConsoleTitleW(L"赛琳娜真实拉伸 1.0");
+    SetConsoleTitleW(APP_TITLE_STR_W);
 
     int wargc = 0;
     LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
@@ -33,7 +33,11 @@ int main(int /*argc*/, char** /*argv*/)
         else if (la == L"--hard")        g_hardReset = true;
         else if (la == L"--quiet")       g_quiet = true;
         else if (la == L"--no-elevate")  noElevate = true;
-        else if (la.rfind(L"--settle=", 0) == 0) cfg.settleMs = (UINT32)_wtoi(a.c_str() + 9);
+        else if (la.rfind(L"--settle=", 0) == 0) {
+            cfg.settleMs = (UINT32)_wtoi(a.c_str() + 9);
+            if (cfg.settleMs < 200)  cfg.settleMs = 200;
+            if (cfg.settleMs > 10000) cfg.settleMs = 10000;
+        }
         else if (la.rfind(L"--res=", 0) == 0) {
             std::wstring v = a.substr(6);
             size_t x = LowerW(v).find(L'x');
@@ -51,7 +55,7 @@ int main(int /*argc*/, char** /*argv*/)
         return cmd.empty() ? EXIT_USAGE : EXIT_OK;
     }
 
-    AppendLog(L"--- 赛琳娜真实拉伸 启动: " + cmd + (launchedElevated ? L" (elevated)" : L"") + L" ---");
+    AppendLog(L"--- 赛琳娜真实拉伸 " APP_VERSION_STR_W L" 启动: " + cmd + (launchedElevated ? L" (elevated)" : L"") + L" ---");
 
     int rc = EXIT_OK;
     if      (cmd == L"list")        rc = CmdList(cfg);
@@ -70,6 +74,7 @@ int main(int /*argc*/, char** /*argv*/)
     else if (cmd == L"daily" || cmd == L"back" || cmd == L"off" || cmd == L"restore") rc = CmdDaily(cfg);
     else if (cmd == L"toggle")      rc = CmdToggle(cfg);
     else if (cmd == L"emergency" || cmd == L"panic") rc = CmdEmergentlyRestore();
+    else if (cmd == L"enablemon")   rc = CmdEnableMonitors(cfg);
     else if (cmd == L"nvcp")        rc = CmdOpenNvcp();
     else {
         Out(L"[!] 未知命令: " + cmd);

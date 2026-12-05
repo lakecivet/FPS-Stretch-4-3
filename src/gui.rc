@@ -18,9 +18,10 @@
 /* 程序图标（由 icon.ico 生成图标组，ID=1，资源管理器会采用它） */
 1 ICON "icon.ico"
 
-/* 界面壁纸（伦敦雨窗，24 位 BMP）。编进 exe，不依赖外部文件，
-   换图只改 src/wallpaper.bmp 再重编。 */
-101 RCDATA "wallpaper.bmp"
+/* 界面壁纸（伦敦雨窗）。PNG 资源 102（609KB，比 BMP 省 1.5MB），
+   运行时用 GDI+ 解码；解码失败的兜底是纯色底（BMP 资源已移除，
+   要换图：替换 src/wallpaper.png 后重新生成即可，源 BMP 保留在 src 里）。 */
+102 RCDATA "wallpaper.png"
 
 /* 界面小图标（线性风格，白色 + alpha）。运行时按需要着色。
    重新生成: python tools\make_icons.py
@@ -42,7 +43,7 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "CompanyName",      "DisplaySwitch"
-            VALUE "FileDescription",  "赛琳娜真实拉伸 1.0 - 显示模式切换"
+            VALUE "FileDescription",  "赛琳娜真实拉伸 - 显示模式切换"
             VALUE "FileVersion",      APP_VERSION_STR
             VALUE "InternalName",     "DisplaySwitch"
             VALUE "LegalCopyright",   "MIT License"

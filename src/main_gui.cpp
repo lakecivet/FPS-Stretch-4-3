@@ -90,10 +90,7 @@ enum {
     IDC_BANNER_TITLE = 1000,
     IDC_BANNER_SUB,
     IDC_BTN_TOGGLE,          // 「切换为真实拉伸」
-    IDC_BTN_STRETCH,         // 已废弃（旧「只切拉伸」）
     IDC_BTN_DAILY,           // 「回到日常」
-    IDC_BTN_SAVE,            // 已废弃（旧「存为日常基准」）
-    IDC_BTN_EMERGENCY,       // 已废弃（旧「紧急恢复」）
     IDC_BTN_NVCP,
     IDC_BTN_REFRESH,
     IDC_BTN_ELEVATE,
@@ -102,25 +99,14 @@ enum {
     IDC_BTN_COPYLOG,
     IDC_LV_DISP,
     IDC_LV_MON,
-    IDC_LB_MODE,             // 已废弃（旧的「可用分辨率」列表）
-    IDC_EDIT_W,              // 已废弃
-    IDC_EDIT_H,              // 已废弃
-    IDC_EDIT_HZ,             // 已废弃
-    IDC_EDIT_HOTKEY,
-    IDC_CHK_LOG,             // 已移入「偏好设置」窗口
+    IDC_CHK_LOG,
     IDC_CHK_ELEV,
     IDC_CHK_DISMON,
     IDC_CHK_ENMON,
     IDC_CHK_NVCP,
     IDC_LBL_DISP,
     IDC_LBL_MON,
-    IDC_LBL_MODE,            // 已废弃
-    IDC_STATIC_HINT,         // 已废弃
     IDC_EDIT_LOG,
-    IDC_STATUS,              // 已废弃
-    IDC_ADMIN,               // 已废弃
-    IDC_LBL_GHOTKEY,
-    IDC_LBL_USTATUS,         // 已废弃
     IDC_BTN_MENU,
     // ---- 偏好相关（新）----
     IDC_BTN_SETTINGS,
@@ -142,6 +128,7 @@ enum {
     IDC_SET_UP_DAILY,
     IDC_SET_DOWN_DAILY,
     IDC_SET_CHK_EXTERNAL,
+    IDC_SET_CHK_KEEP,
     IDC_SET_APPLY,
     IDC_SET_CLOSE
 };
@@ -149,11 +136,12 @@ enum {
 #define WM_APP_LOG    (WM_APP + 1)   // wParam=0, lParam=std::wstring*
 #define WM_APP_DONE   (WM_APP + 2)   // wParam=退出码
 #define WM_APP_TRAY   (WM_APP + 4)
+#define WM_APP_REFRESH (WM_APP + 5)  // lParam=RefreshResult*
 
 // 托盘菜单
 enum { IDM_SHOW = 2001, IDM_TOGGLE = 2002, IDM_EXIT = 2003, IDM_ABOUT = 2004,
        IDM_M_LOG = 2010, IDM_M_NVCP, IDM_M_SAVECFG, IDM_M_ELEVATE, IDM_M_REFRESH,
-       IDM_M_SETTINGS };
+       IDM_M_SETTINGS, IDM_M_SAVE, IDM_M_EMERGENCY };
 
 // 按钮档位
 // BK_GHOST = 完全透明，只有悬停/按下时才浮出一层极淡的底。
@@ -384,13 +372,17 @@ static void DrawTextAt(HDC dc, const std::wstring& s, RECT rc, HFONT f,
 }
 
 // ---------------------------------------------------------------------------
-// 壁纸（伦敦雨窗，资源 101）
+// 壁纸（伦敦雨窗，PNG 资源 102 / BMP 兜底 101）
 //   照片是阴天灰，原样铺上去白字根本读不出来，所以固定压一层 75% 的黑；
 //   卡片再以微透明盖上去，伦敦只在缝隙和面板后面隐约透出来。
 //   卡片不能填纯色 —— 一旦半透明，自绘复选框那种「先铺父窗口底色」的做法
 //   就会露出一个方块，所以整窗画完要存一份快照给自绘控件当底。
 // ---------------------------------------------------------------------------
-#define IDR_WALLPAPER  101
+#include <objidl.h>
+#include <gdiplus.h>
+
+#define IDR_WALLPAPER      101   // BMP 兜底
+#define IDR_WALLPAPER_PNG  102   // PNG 主资源（体积小 1.5MB）
 #define SCRIM_ALPHA    216      // 0..255，越大照片越暗（卡片透明后要靠它保文字对比度）
                                 //   202 是卡片还铺底时的值；现在标签也透出壁纸了，再压深一点
 // 卡片纯透明：面板只剩 1px 描边 + 顶边光，照片直接透过来。
@@ -449,30 +441,76 @@ static void BlendRoundRect(HDC dc, const RECT& rc, int r, COLORREF col, BYTE a)
     DeleteObject(bmp);
 }
 
+static bool FinishWallpaper(HDC dc)
+{
+    if (!g_wallBmp || g_wallW <= 0 || g_wallH <= 0) return false;
+    g_wallDC = CreateCompatibleDC(dc);
+    if (!g_wallDC) return false;
+    SelectObject(g_wallDC, g_wallBmp);
+    return true;
+}
+
+// PNG 资源经 GDI+ 解码。gdiplus.dll 是系统组件，进程结束时库自己清理。
+static bool LoadPngWallpaper(HDC dc, const BYTE* p, DWORD sz)
+{
+    Gdiplus::GdiplusStartupInput si;
+    ULONG_PTR tok = 0;
+    if (Gdiplus::GdiplusStartup(&tok, &si, nullptr) != Gdiplus::Ok) return false;
+
+    bool ok = false;
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (hg) {
+        void* m = GlobalLock(hg);
+        if (m) { memcpy(m, p, sz); GlobalUnlock(hg); }
+        IStream* stream = nullptr;
+        if (S_OK == CreateStreamOnHGlobal(hg, FALSE, &stream)) {
+            Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromStream(stream);
+            if (bmp) {
+                if (bmp->GetHBITMAP(Gdiplus::Color(0, 0, 0), &g_wallBmp) == Gdiplus::Ok) {
+                    g_wallW = (int)bmp->GetWidth();
+                    g_wallH = (int)bmp->GetHeight();
+                    ok = FinishWallpaper(dc);
+                }
+                delete bmp;
+            }
+            stream->Release();
+        }
+        GlobalFree(hg);
+    }
+    Gdiplus::GdiplusShutdown(tok);
+    return ok;
+}
+
 static void LoadWallpaper()
 {
-    HRSRC rs = FindResourceW(g_inst, MAKEINTRESOURCEW(IDR_WALLPAPER), RT_RCDATA);
-    if (!rs) return;
-    HGLOBAL hg = LoadResource(g_inst, rs);
-    const BYTE* p = hg ? (const BYTE*)LockResource(hg) : nullptr;
-    if (!p) return;
-
-    auto* fh = (const BITMAPFILEHEADER*)p;
-    auto* ih = (const BITMAPINFOHEADER*)(p + sizeof(BITMAPFILEHEADER));
-    if (fh->bfType != 0x4D42 /* 'BM' */) return;
-
     HDC dc = GetDC(nullptr);
     if (!dc) return;
 
-    void* bits = nullptr;
-    g_wallBmp = CreateDIBSection(dc, (const BITMAPINFO*)ih, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (g_wallBmp && bits) {
-        int stride = ((ih->biWidth * ih->biBitCount + 31) / 32) * 4;
-        memcpy(bits, p + fh->bfOffBits, (size_t)stride * (size_t)ih->biHeight);
-        g_wallW = (int)ih->biWidth;
-        g_wallH = (int)ih->biHeight;
-        g_wallDC = CreateCompatibleDC(dc);
-        if (g_wallDC) SelectObject(g_wallDC, g_wallBmp);
+    auto resBytes = [&](int id, const BYTE*& p, DWORD& sz) {
+        HRSRC rs = FindResourceW(g_inst, MAKEINTRESOURCEW(id), RT_RCDATA);
+        if (!rs) return false;
+        HGLOBAL hg = LoadResource(g_inst, rs);
+        p = hg ? (const BYTE*)LockResource(hg) : nullptr;
+        sz = rs ? SizeofResource(g_inst, rs) : 0;
+        return p && sz;
+    };
+
+    const BYTE* p = nullptr; DWORD sz = 0;
+    if (resBytes(IDR_WALLPAPER_PNG, p, sz)) LoadPngWallpaper(dc, p, sz);
+    if (!g_wallDC && resBytes(IDR_WALLPAPER, p, sz)) {
+        auto* fh = (const BITMAPFILEHEADER*)p;
+        auto* ih = (const BITMAPINFOHEADER*)(p + sizeof(BITMAPFILEHEADER));
+        if (fh->bfType == 0x4D42 /* 'BM' */) {
+            void* bits = nullptr;
+            g_wallBmp = CreateDIBSection(dc, (const BITMAPINFO*)ih, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (g_wallBmp && bits) {
+                int stride = ((ih->biWidth * ih->biBitCount + 31) / 32) * 4;
+                memcpy(bits, p + fh->bfOffBits, (size_t)stride * (size_t)ih->biHeight);
+                g_wallW = (int)ih->biWidth;
+                g_wallH = (int)ih->biHeight;
+                FinishWallpaper(dc);
+            }
+        }
     }
 
     // 1x1 纯黑，AlphaBlend 会把它拉满整个窗口当压暗层（黑色预乘后仍是黑）
@@ -548,6 +586,22 @@ static void CopyBackdrop(HDC dc, HWND btn, int w, int h)
 }
 
 // ---------------------------------------------------------------------------
+// 合成缓存：壁纸 + 压暗层 + 卡片 + 描边这一整层「父窗口底」只在必要时画一次，
+// 之后的小面积重绘直接从缓存里贴（详见 WM_PAINT）。
+// 需要重画缓存的时机：窗口尺寸变了、模式横幅变色了、控件位置动了（Layout）。
+// ---------------------------------------------------------------------------
+static HBITMAP g_compBmp = nullptr;
+static HDC     g_compDC  = nullptr;
+static int     g_compW = 0, g_compH = 0;
+static bool    g_compDirty = true;
+
+static void InvalidateComposite()
+{
+    g_compDirty = true;
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
 // 自绘按钮
 // ---------------------------------------------------------------------------
 static HWND g_hoverBtn = nullptr;   // 当前鼠标悬停的按钮（用于悬停配色）
@@ -595,12 +649,38 @@ static int IconOf(HWND h)
 // 把图标按 rc 大小画进去，用 col 着色。
 // 源图 64px、实际画到 18~20px，直接 AlphaBlend 拉小会锯齿，
 // 所以先按目标尺寸做一次覆盖率平均（盒式降采样），再整块贴上去。
+// 降采样结果按「图标 + 目标尺寸」缓存（按钮 hover 翻色只换颜色不换形状，
+// 真正贵的逐像素平均没必要每帧重算）。
 static void DrawIcon(HDC dc, int id, const RECT& rc, COLORREF col)
 {
     if (id < 0 || id >= IC_COUNT) return;
     const IconImg& ic = g_icons[id];
     int dw = rc.right - rc.left, dh = rc.bottom - rc.top;
     if (ic.w <= 0 || dw <= 0 || dh <= 0) return;
+
+    struct IconCacheKey { int id, w, h; };
+    static IconCacheKey cached = { -1, 0, 0 };
+    static std::vector<BYTE> alpha;
+
+    if (cached.id != id || cached.w != dw || cached.h != dh) {
+        alpha.assign((size_t)dw * dh, 0);
+        const BYTE* src = ic.px.data();
+        for (int y = 0; y < dh; ++y) {
+            int sy0 = y * ic.h / dh, sy1 = (y + 1) * ic.h / dh;
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            for (int x = 0; x < dw; ++x) {
+                int sx0 = x * ic.w / dw, sx1 = (x + 1) * ic.w / dw;
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                unsigned sum = 0, n = 0;
+                for (int sy = sy0; sy < sy1; ++sy) {
+                    const BYTE* row = src + (size_t)sy * ic.w * 4;
+                    for (int sx = sx0; sx < sx1; ++sx) { sum += row[sx * 4 + 3]; ++n; }
+                }
+                alpha[(size_t)y * dw + x] = (BYTE)(n ? sum / n : 0);
+            }
+        }
+        cached = { id, dw, dh };
+    }
 
     BITMAPINFO bi{};
     bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
@@ -621,26 +701,14 @@ static void DrawIcon(HDC dc, int id, const RECT& rc, COLORREF col)
     HGDIOBJ oldBmp = SelectObject(mem, bmp);
 
     BYTE* dst = (BYTE*)bits;
-    const BYTE* src = ic.px.data();
     const BYTE cr = GetRValue(col), cg = GetGValue(col), cb = GetBValue(col);
-    for (int y = 0; y < dh; ++y) {
-        int sy0 = y * ic.h / dh, sy1 = (y + 1) * ic.h / dh;
-        if (sy1 <= sy0) sy1 = sy0 + 1;
-        for (int x = 0; x < dw; ++x) {
-            int sx0 = x * ic.w / dw, sx1 = (x + 1) * ic.w / dw;
-            if (sx1 <= sx0) sx1 = sx0 + 1;
-            unsigned sum = 0, n = 0;
-            for (int sy = sy0; sy < sy1; ++sy) {
-                const BYTE* row = src + (size_t)sy * ic.w * 4;
-                for (int sx = sx0; sx < sx1; ++sx) { sum += row[sx * 4 + 3]; ++n; }
-            }
-            unsigned a = n ? sum / n : 0;
-            BYTE* o = dst + ((size_t)y * dw + x) * 4;
-            o[0] = (BYTE)(cb * a / 255);        // 预乘 alpha
-            o[1] = (BYTE)(cg * a / 255);
-            o[2] = (BYTE)(cr * a / 255);
-            o[3] = (BYTE)a;
-        }
+    for (int i = 0; i < dw * dh; ++i) {
+        BYTE a = alpha[i];
+        BYTE* o = dst + (size_t)i * 4;
+        o[0] = (BYTE)(cb * a / 255);        // 预乘 alpha
+        o[1] = (BYTE)(cg * a / 255);
+        o[2] = (BYTE)(cr * a / 255);
+        o[3] = a;
     }
 
     BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
@@ -1077,22 +1145,8 @@ static void GuiSink(const std::wstring& line, void* /*user*/)
 }
 
 // ---------------------------------------------------------------------------
-// 热键字符串解析："Ctrl+Alt+S" -> MOD_CONTROL|MOD_ALT, 'S'
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 // 控件文字 / 状态同步
 // ---------------------------------------------------------------------------
-static void SyncCfgFromUI()
-{
-    // 界面上的输入框已经全部撤掉了（分辨率走偏好、热键整个功能已删除），
-    // 这里留个空实现：以后加新控件再往这儿补。
-}
-
-static void SyncUIToCfg()
-{
-    // 同上：目前没有需要从配置回填到界面的输入框
-}
-
 static void SetBusy(bool busy)
 {
     g_busy = busy;
@@ -1143,9 +1197,8 @@ static void FillDisplays(const LiveState& ls)
     FillList(hLvDisp, rows);
 }
 
-static void FillMonitors()
+static void FillMonitors(const std::vector<MonitorDev>& devs)
 {
-    std::vector<MonitorDev> devs = EnumMonitorDevices();
     std::vector<std::vector<std::wstring>> rows;
     for (const auto& d : devs) {
         std::wstring state = d.disabled ? L"已禁用" : (d.started ? L"已启用" : L"未启动");
@@ -1165,24 +1218,8 @@ static void FillMonitors()
 static void SyncModeScroll();   // 实现在 Layout 前面，这里先声明（FillModes 要用）
 static void RoundCorners(HWND ctl);   // 同上：Layout 里要用，实现在下面
 
-// 把 "1280x882" 解析成宽高（也容忍 "1280*882" / "1280 x 882" / 带 @刷新率 的写法）
-static bool ParsePreset(const std::wstring& s, UINT32& w, UINT32& h, UINT32& hz)
-{
-    w = h = 0; hz = 0;
-    const wchar_t* p = s.c_str();
-    wchar_t* e = nullptr;
-    unsigned long a = wcstoul(p, &e, 10);
-    if (e == p || a == 0) return false;
-    while (*e && !iswdigit(*e)) ++e;
-    if (!*e) return false;
-    unsigned long b = wcstoul(e, &e, 10);
-    if (b == 0) return false;
-    w = (UINT32)a; h = (UINT32)b;
-    while (*e && !iswdigit(*e)) ++e;
-    if (*e) hz = (UINT32)wcstoul(e, &e, 10);
-    return true;
-}
-
+// 把 "1280x882" 解析成宽高的 ParsePreset、判断当前分辨率是否命中偏好的
+// MatchesAnyPreset 已下沉到 core.cpp（CLI 与 GUI 共用，且单测直接测 core）。
 static std::wstring PresetText(const std::wstring& s)
 {
     UINT32 w = 0, h = 0, hz = 0;
@@ -1193,23 +1230,19 @@ static std::wstring PresetText(const std::wstring& s)
     return t;
 }
 
-// 当前分辨率是否命中某组偏好
-static bool MatchesAny(const std::vector<std::wstring>& list, UINT32 w, UINT32 h)
-{
-    for (const auto& s : list) {
-        UINT32 pw = 0, ph = 0, phz = 0;
-        if (ParsePreset(s, pw, ph, phz) && pw == w && ph == h) return true;
-    }
-    return false;
-}
-
-// 偏好列表填进两个列表框；curW/curH 命中的那条高亮
+// 偏好列表填进两个列表框；目标屏当前分辨率命中的那条高亮
 static void FillPresets(const LiveState& ls)
 {
     SendMessageW(hLbStretch, LB_RESETCONTENT, 0, 0);
     SendMessageW(hLbDaily,   LB_RESETCONTENT, 0, 0);
 
-    UINT32 cw = ls.internalW, ch = ls.internalH;
+    // 高亮判断跟 RefreshAll 保持一致：看「拉伸目标」指向的那块屏，
+    // 不能写死内置屏（外接屏拉伸时会高亮到错误的屏上）
+    std::wstring tgt = g_cfg.stretchTarget;
+    if (tgt == L"auto") tgt = (ls.externalActive > 0) ? L"external" : L"internal";
+    UINT32 cw = (tgt == L"internal") ? ls.internalW : ls.externalW;
+    UINT32 ch = (tgt == L"internal") ? ls.internalH : ls.externalH;
+
     for (const auto& s : g_cfg.stretchPresets)
         SendMessageW(hLbStretch, LB_ADDSTRING, 0, (LPARAM)PresetText(s).c_str());
     for (const auto& s : g_cfg.dailyPresets)
@@ -1236,16 +1269,33 @@ static void FillPresets(const LiveState& ls)
 // ---------------------------------------------------------------------------
 // 刷新界面（只读，不改变系统状态）
 // ---------------------------------------------------------------------------
-static void RefreshAll(bool logIt)
-{
+// 枚举（CCD 查询 + SetupAPI 设备表 + EnumDisplaySettings）都是几毫秒到几十毫秒的
+// 同步系统调用，全堆在 UI 线程会让界面发顿。改成：RefreshAll 只负责重读配置 +
+// 派工作线程，WM_APP_REFRESH 回来后在主线程更新控件。
+struct RefreshResult {
+    bool ok = false;
     LiveState ls;
-    if (!ReadLive(ls)) {
+    std::vector<MonitorDev> devs;
+};
+
+static std::atomic<bool> g_refreshBusy(false);
+static bool g_selfHealChecked = false;    // 启动自愈只做一次
+static HWND g_setWnd = nullptr;           // 偏好设置窗口（实现在下面；热重载要用它判断开没开）
+static void InvalidateComposite();        // 见 WM_PAINT 一节
+static void RunOp(const std::wstring& op);
+
+static void ApplyRefresh(RefreshResult* r)
+{
+    if (!r) return;
+    if (!r->ok) {
         g_mode = L"unknown";
         SetWndText(hBannerTitle, L"无法读取当前显示配置");
         SetWndText(hBannerSub, L"请点「刷新」重试；若持续失败，可能是显卡驱动异常。");
         InvalidateRect(g_hwnd, nullptr, FALSE);
+        delete r;
         return;
     }
+    const LiveState& ls = r->ls;
 
     std::wstring tgt = g_cfg.stretchTarget;
     if (tgt == L"auto") tgt = (ls.externalActive > 0) ? L"external" : L"internal";
@@ -1255,7 +1305,7 @@ static void RefreshAll(bool logIt)
 
     // 模式判定只看「当前分辨率是不是某个拉伸偏好」—— 开机停在日常分辨率就是日常模式，
     // 不需要任何存档或人工标记。
-    bool isStretch = MatchesAny(g_cfg.stretchPresets, w, h);
+    bool isStretch = MatchesAnyPreset(g_cfg.stretchPresets, w, h);
     g_mode = isStretch ? L"stretch" : L"daily";
 
     SetWndText(hBannerTitle, Fmt(L"%s    %ux%u @ %uHz",
@@ -1283,11 +1333,60 @@ static void RefreshAll(bool logIt)
     }
 
     FillDisplays(ls);
-    FillMonitors();
+    FillMonitors(r->devs);
     FillPresets(ls);
+    InvalidateComposite();
 
-    if (logIt) AppendLogLine(Fmt(L"[i] 已刷新：%s %ux%u@%uHz", isStretch ? L"拉伸" : L"日常", w, h, hz));
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    // ---- 启动自愈：监视器设备残留禁用 ----
+    // 切换中途崩溃/断电会让「监视器」设备持久地停在禁用态（CM_Disable 是持久化的）。
+    // 只在「不在拉伸模式」时提示：拉伸模式下设备被禁用是正常状态。
+    if (!g_selfHealChecked && !g_autoExit) {
+        g_selfHealChecked = true;
+        if (!isStretch) {
+            for (const auto& d : r->devs) {
+                if (!d.disabled) continue;
+                std::wstring msg =
+                    std::wstring(L"检测到「监视器」设备处于禁用状态：\n\n    ")
+                    + d.instanceId
+                    + L"\n\n这可能是上一次切换被中断留下的（崩溃 / 断电）。\n"
+                      L"要现在恢复启用吗？（会请求管理员权限）";
+                int a = MessageBoxW(g_hwnd, msg.c_str(), APP_NAME_STR_W,
+                                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1);
+                if (a == IDYES) RunOp(L"enablemon");
+                break;
+            }
+        }
+    }
+
+    delete r;
+}
+
+static DWORD WINAPI RefreshThread(LPVOID)
+{
+    RefreshResult* r = new RefreshResult();
+    r->ok = ReadLive(r->ls);
+    r->devs = EnumMonitorDevices();
+    PostMessageW(g_hwnd, WM_APP_REFRESH, 0, (LPARAM)r);
+    return 0;
+}
+
+static void RefreshAll(bool logIt)
+{
+    if (!g_hwnd) return;
+    if (logIt) AppendLogLine(L"[i] 正在刷新显示状态 ...");
+
+    // 热重载 display.cfg：改完文件不用重启，刷新一下就生效。
+    // 偏好设置窗口开着时不能重读（会覆盖掉改到一半的内容）。
+    if (!g_setWnd || !IsWindowVisible(g_setWnd)) {
+        g_cfg = LoadCfg();
+        if (g_cfg.stretchPresets.empty())
+            g_cfg.stretchPresets = { L"1280x882", L"1568x1080", L"1280x1080" };
+    }
+
+    if (g_refreshBusy.exchange(true)) return;   // 已有刷新在跑，等它自己回来
+    HANDLE th = CreateThread(nullptr, 0, RefreshThread, nullptr, 0, nullptr);
+    if (!th) { g_refreshBusy = false; AppendLogLine(L"[!] 无法创建刷新线程"); }
+    else CloseHandle(th);
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,14 +1394,38 @@ static void RefreshAll(bool logIt)
 // ---------------------------------------------------------------------------
 static int DispatchOp(const std::wstring& op)
 {
-    if (op == L"stretch")   return CmdStretch(g_cfg);
-    if (op == L"daily")     return CmdDaily(g_cfg);
-    if (op == L"toggle")    return CmdToggle(g_cfg);
-    if (op == L"save")      return CmdSave(g_cfg, false);
-    if (op == L"saveforce") return CmdSave(g_cfg, true);
-    if (op == L"emergency") return CmdEmergentlyRestore();
-    if (op == L"nvcp")      return CmdOpenNvcp();
+    // op 可带 "@宽x高[@hz]" 后缀：偏好列表里点出来的分辨率必须编码在 op 里，
+    // 因为遇到要提权的操作时会拉起一个全新的子进程（--op <op>），
+    // 子进程只读得到 display.cfg 里的默认值 —— 不带后缀的话，
+    // 用户选的非默认档会被悄悄丢掉，最后切的还是默认分辨率（v1.1.0 前的真实 bug）。
+    Config c = g_cfg;
+    std::wstring name = op;
+    size_t at = op.find(L'@');
+    if (at != std::wstring::npos) {
+        name = op.substr(0, at);
+        UINT32 w = 0, h = 0, hz = 0;
+        if (!ParsePreset(op.substr(at + 1), w, h, hz)) return EXIT_USAGE;
+        if      (name == L"stretch") { c.stretchW = w; c.stretchH = h; c.stretchHz = hz; }
+        else if (name == L"daily")   { c.dailyW   = w; c.dailyH   = h; c.dailyHz   = hz; }
+        else return EXIT_USAGE;
+    }
+    if (name == L"stretch")   return CmdStretch(c);
+    if (name == L"daily")     return CmdDaily(c);
+    if (name == L"toggle")    return CmdToggle(c);
+    if (name == L"save")      return CmdSave(c, false);
+    if (name == L"saveforce") return CmdSave(c, true);
+    if (name == L"emergency") return CmdEmergentlyRestore();
+    if (name == L"enablemon") return CmdEnableMonitors(c);
+    if (name == L"nvcp")      return CmdOpenNvcp();
     return EXIT_USAGE;
+}
+
+// 把所选分辨率编码进 op，保证提权子进程拿到同一档分辨率
+static std::wstring OpWithRes(const wchar_t* name, UINT32 w, UINT32 h, UINT32 hz)
+{
+    std::wstring op = name + std::wstring(L"@") + Fmt(L"%ux%u", w, h);
+    if (hz) op += Fmt(L"@%u", hz);
+    return op;
 }
 
 static DWORD WINAPI OpThread(LPVOID param)
@@ -1328,14 +1451,12 @@ static DWORD WINAPI OpThread(LPVOID param)
 
 static std::wstring g_lastOp;
 
-static void RunOp(const std::wstring& op, bool allowRerun = true)
+static void RunOp(const std::wstring& op)
 {
     if (g_busy) {
         AppendLogLine(L"[i] 上一步操作还没结束，请稍候 ...");
         return;
     }
-    (void)allowRerun;
-    SyncCfgFromUI();
     g_lastOp = op;
     SetBusy(true);
     std::wstring* p = new std::wstring(op);
@@ -1364,7 +1485,8 @@ static void TrayAdd()
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_APP_TRAY;
     g_nid.hIcon = AppIcon();
-    wcsncpy(g_nid.szTip, L"赛琳娜真实拉伸 1.0 —— 显示模式切换", 127);
+    std::wstring tip = Fmt(L"%s —— 显示模式切换", APP_TITLE_STR_W);
+    wcsncpy(g_nid.szTip, tip.c_str(), 127);
     g_nid.szTip[127] = L'\0';
     if (Shell_NotifyIconW(NIM_ADD, &g_nid)) g_trayAdded = true;
 }
@@ -1379,11 +1501,20 @@ static void TrayRemove()
 static void ShowLogWindow();      // 实现在下面
 static void ShowAbout();
 
+static void ExitApp()
+{
+    TrayRemove();
+    DestroyWindow(g_hwnd);
+}
+
 static void ShowTrayMenu(POINT pt)
 {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_SHOW, L"显示主窗口");
     AppendMenuW(m, MF_STRING, IDM_TOGGLE, L"一键切换拉伸 / 日常");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, IDM_M_SAVE,      L"保存日常基准");
+    AppendMenuW(m, MF_STRING, IDM_M_EMERGENCY, L"紧急恢复");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_M_LOG, L"运行日志");
     AppendMenuW(m, MF_STRING, IDM_ABOUT, L"关于 / 版本");
@@ -1393,9 +1524,11 @@ static void ShowTrayMenu(POINT pt)
     DestroyMenu(m);
     if (cmd == IDM_SHOW)   { ShowWindow(g_hwnd, SW_SHOW); ShowWindow(g_hwnd, SW_RESTORE); SetForegroundWindow(g_hwnd); }
     if (cmd == IDM_TOGGLE) RunOp(L"toggle");
+    if (cmd == IDM_M_SAVE) RunOp(L"save");
+    if (cmd == IDM_M_EMERGENCY) RunOp(L"emergency");
     if (cmd == IDM_M_LOG)  ShowLogWindow();
     if (cmd == IDM_ABOUT)  ShowAbout();
-    if (cmd == IDM_EXIT)   PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+    if (cmd == IDM_EXIT)   ExitApp();
 }
 
 // ---------------------------------------------------------------------------
@@ -1619,6 +1752,9 @@ static void Layout()
     RoundCorners(hLvMon);
     RoundCorners(hLbStretch);
     RoundCorners(hLbDaily);
+
+    // 控件位置变了，描边卡片那层合成缓存要重画
+    InvalidateComposite();
 }
 
 static void AddColumns(HWND lv, const std::vector<std::pair<const wchar_t*, int>>& cols)
@@ -1997,7 +2133,8 @@ static void CreateLogWindow()
         RegisterClassExW(&wc);
         clsReady = true;
     }
-    g_logWnd = CreateWindowExW(0, L"DisplaySwitchLogWnd", L"运行日志 — 赛琳娜真实拉伸 1.0",
+    g_logWnd = CreateWindowExW(0, L"DisplaySwitchLogWnd",
+                               Fmt(L"运行日志 — %s", APP_TITLE_STR_W).c_str(),
                                WS_OVERLAPPEDWINDOW,
                                CW_USEDEFAULT, CW_USEDEFAULT, Sc(880), Sc(560),
                                nullptr, nullptr, g_inst, nullptr);
@@ -2032,7 +2169,10 @@ static void OnCommand(int id, int code);
 static void ShowAppMenu(HWND from)
 {
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_M_SETTINGS, L"偏好设置(&P)…");
+    AppendMenuW(m, MF_STRING, IDM_M_SETTINGS,  L"偏好设置(&P)…");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, IDM_M_SAVE,      L"保存日常基准(&B)");
+    AppendMenuW(m, MF_STRING, IDM_M_EMERGENCY, L"紧急恢复(&E)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_M_LOG,      L"运行日志(&L)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -2079,13 +2219,12 @@ static bool IsFieldLabel(HWND h)
 //   左：真实拉伸偏好   右：日常偏好
 //   每条一行，可增删、可上下移（顺序就是弹出菜单里的顺序），底部是几个行为开关。
 // ---------------------------------------------------------------------------
-static HWND g_setWnd = nullptr;
 static HWND hSetLblS = nullptr, hSetLblD = nullptr;
 static HWND hSetLbS = nullptr, hSetLbD = nullptr;
 static HWND hSetEditS = nullptr, hSetEditD = nullptr;
 static HWND hSetAddS = nullptr, hSetDelS = nullptr, hSetUpS = nullptr, hSetDnS = nullptr;
 static HWND hSetAddD = nullptr, hSetDelD = nullptr, hSetUpD = nullptr, hSetDnD = nullptr;
-static HWND hSetChk[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+static HWND hSetChk[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 static HWND hSetApply = nullptr, hSetClose = nullptr;
 static std::vector<std::wstring> g_setStretch, g_setDaily;
 
@@ -2097,16 +2236,17 @@ static void FillSetList(HWND lb, const std::vector<std::wstring>& v)
         SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)PresetText(s).c_str());
 }
 
-// 把 g_cfg 里的开关回填到 6 个复选框
+// 把 g_cfg 里的开关回填到 7 个复选框
 static void SyncChkFromCfg()
 {
     if (!hSetChk[0]) return;
     ChkSet(hSetChk[0], g_cfg.stretchTarget == L"external");
-    ChkSet(hSetChk[1], g_cfg.stretchDisableMonitor);
-    ChkSet(hSetChk[2], g_cfg.dailyEnableMonitor);
-    ChkSet(hSetChk[3], g_cfg.logEnabled);
-    ChkSet(hSetChk[4], g_cfg.openNvcpOnMissing);
-    ChkSet(hSetChk[5], g_cfg.autoElevate);
+    ChkSet(hSetChk[1], g_cfg.keepExternalOnly);
+    ChkSet(hSetChk[2], g_cfg.stretchDisableMonitor);
+    ChkSet(hSetChk[3], g_cfg.dailyEnableMonitor);
+    ChkSet(hSetChk[4], g_cfg.logEnabled);
+    ChkSet(hSetChk[5], g_cfg.openNvcpOnMissing);
+    ChkSet(hSetChk[6], g_cfg.autoElevate);
 }
 
 static void SetLayout(HWND h)
@@ -2118,7 +2258,7 @@ static void SetLayout(HWND h)
     const int colW = (W - 2 * M - G) / 2;
     const int rowH = Sc(22), inputH = Sc(26), btnH = Sc(28);
 
-    const int chkRows = 3;
+    const int chkRows = 4;
     const int botH = chkRows * rowH + Sc(14) + btnH;
     const int listTop = M + Sc(18) + Sc(8);
     int listH = H - listTop - (inputH + Sc(8) + btnH + Sc(14)) - botH - M;
@@ -2151,7 +2291,7 @@ static void SetLayout(HWND h)
 
     int cy = H - M - btnH - Sc(14) - chkRows * rowH;
     int hw = (W - 2 * M) / 2;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         int col = i % 2, row = i / 2;
         MoveWindow(hSetChk[i], M + col * hw, cy + row * rowH, hw, Sc(19), TRUE);
     }
@@ -2227,15 +2367,14 @@ static void SetApply(HWND h)
     g_cfg.dailyPresets        = g_setDaily;
     bool useExternal = ChkGet(hSetChk[0]);
     g_cfg.stretchTarget         = useExternal ? L"external" : L"internal";
-    // 外接屏模式下不再让程序自己去关内置屏 —— 那段拓扑代码在单屏机器上没法验证，
-    // 交给用户先在 Win+P 里设好「仅第二屏幕」更稳。
-    g_cfg.keepExternalOnly      = useExternal ? false : g_cfg.keepExternalOnly;
-    g_cfg.stretchDisableMonitor = ChkGet(hSetChk[1]);
-    g_cfg.dailyEnableMonitor    = ChkGet(hSetChk[2]);
-    g_cfg.logEnabled            = ChkGet(hSetChk[3]);
-    g_cfg.openNvcpOnMissing     = ChkGet(hSetChk[4]);
-    g_cfg.autoElevate           = ChkGet(hSetChk[5]);
-    SyncCfgFromUI();
+    // keepExternalOnly 交给用户自己勾（只在外接屏模式下有意义）；
+    // 默认仍是关——「程序自己去关内置屏」那段拓扑代码没有硬件实测过
+    g_cfg.keepExternalOnly      = ChkGet(hSetChk[1]);
+    g_cfg.stretchDisableMonitor = ChkGet(hSetChk[2]);
+    g_cfg.dailyEnableMonitor    = ChkGet(hSetChk[3]);
+    g_cfg.logEnabled            = ChkGet(hSetChk[4]);
+    g_cfg.openNvcpOnMissing     = ChkGet(hSetChk[5]);
+    g_cfg.autoElevate           = ChkGet(hSetChk[6]);
 
     std::wstring err;
     if (SaveCfg(g_cfg, err)) {
@@ -2285,20 +2424,21 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hSetUpD   = MakeButton(L"上移", IDC_SET_UP_DAILY,     BK_NORMAL, h);
         hSetDnD   = MakeButton(L"下移", IDC_SET_DOWN_DAILY,   BK_NORMAL, h);
 
-        // 第 0 项是「拉伸目标」，其余是行为开关。
+        // 第 0 项是「拉伸目标」，第 1 项是「只保留一块屏」，其余是行为开关。
         // 外接屏这条路在作者机器上没法实测，所以做成默认关、勾选时自动关掉
         // keep_external_only（避免走「程序自己去关内置屏」那段未验证的拓扑代码）。
-        const wchar_t* chkText[6] = {
+        const wchar_t* chkText[7] = {
             L"在外接显示器上拉伸",
+            L"拉伸时只保留一块屏（外接屏模式下生效）",
             L"拉伸时禁用监视器设备",
             L"回日常时启用监视器设备",
             L"写日志文件",
             L"缺分辨率时开 NVIDIA 面板",
             L"需要时自动提权"
         };
-        const int chkId[6] = { IDC_SET_CHK_EXTERNAL, IDC_CHK_DISMON, IDC_CHK_ENMON,
+        const int chkId[7] = { IDC_SET_CHK_EXTERNAL, IDC_SET_CHK_KEEP, IDC_CHK_DISMON, IDC_CHK_ENMON,
                                IDC_CHK_LOG, IDC_CHK_NVCP, IDC_CHK_ELEV };
-        for (int i = 0; i < 6; ++i) hSetChk[i] = MakeCheck(chkText[i], chkId[i], h);
+        for (int i = 0; i < 7; ++i) hSetChk[i] = MakeCheck(chkText[i], chkId[i], h);
 
         hSetApply = MakeButton(L"保存并关闭", IDC_SET_APPLY, BK_PRIMARY, h);
         hSetClose = MakeButton(L"取消", IDC_SET_CLOSE, BK_NORMAL, h);
@@ -2311,7 +2451,7 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                          hSetAddS, hSetDelS, hSetUpS, hSetDnS,
                          hSetAddD, hSetDelD, hSetUpD, hSetDnD,
                          hSetChk[0], hSetChk[1], hSetChk[2],
-                         hSetChk[3], hSetChk[4], hSetChk[5],
+                         hSetChk[3], hSetChk[4], hSetChk[5], hSetChk[6],
                          hSetApply, hSetClose };
         for (HWND f : fonts) ApplyFont(f, g_fUI);
 
@@ -2355,10 +2495,13 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SET_UP_DAILY:     SetEdit(false, 2); break;
         case IDC_SET_DOWN_DAILY:   SetEdit(false, 3); break;
         case IDC_SET_CHK_EXTERNAL:
-            // 勾上就在日志里说清楚前提条件，省得用户切完发现没反应
-            if (ChkGet(hSetChk[0]))
+            // 勾上就在日志里说清楚前提条件，并按安全默认关掉「只保留一块屏」
+            // （用户想开可以再单独勾那项，改成显式选择而不是悄悄覆盖）
+            if (ChkGet(hSetChk[0])) {
+                ChkSet(hSetChk[1], false);
                 AppendLogLine(L"[i] 拉伸目标已改为外接显示器。请先按 Win+P 选「仅第二屏幕」，"
                               L"并确认 4:3 分辨率已在该外接屏上建好。");
+            }
             break;
         case IDC_SET_APPLY:        SetApply(h); break;
         case IDC_SET_CLOSE:        ShowWindow(h, SW_HIDE); break;
@@ -2371,7 +2514,7 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                     if (ParsePreset(g_setStretch[s], w, hh, hz)) {
                         g_cfg.stretchW = w; g_cfg.stretchH = hh; g_cfg.stretchHz = hz;
                         ShowWindow(h, SW_HIDE);
-                        RunOp(L"stretch");
+                        RunOp(OpWithRes(L"stretch", w, hh, hz));
                     }
                 }
             }
@@ -2384,7 +2527,7 @@ static LRESULT CALLBACK SetWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                     if (ParsePreset(g_setDaily[s], w, hh, hz)) {
                         g_cfg.dailyW = w; g_cfg.dailyH = hh; g_cfg.dailyHz = hz;
                         ShowWindow(h, SW_HIDE);
-                        RunOp(L"daily");
+                        RunOp(OpWithRes(L"daily", w, hh, hz));
                     }
                 }
             }
@@ -2471,7 +2614,8 @@ static void ShowSettingsWindow()
             RegisterClassExW(&wc);
             clsReady = true;
         }
-        g_setWnd = CreateWindowExW(0, L"DisplaySwitchSetWnd", L"偏好设置 — 赛琳娜真实拉伸 1.0",
+        g_setWnd = CreateWindowExW(0, L"DisplaySwitchSetWnd",
+                                   Fmt(L"偏好设置 — %s", APP_TITLE_STR_W).c_str(),
                                    WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                    Sc(780), Sc(560), nullptr, nullptr, g_inst, nullptr);
         if (!g_setWnd) return;
@@ -2521,11 +2665,11 @@ static void ApplyPreset(bool stretch, int idx)
     if (stretch) {
         g_cfg.stretchW = w; g_cfg.stretchH = h; g_cfg.stretchHz = hz;
         AppendLogLine(Fmt(L"[i] 切换为真实拉伸 %ux%u …", w, h));
-        RunOp(L"stretch");
+        RunOp(OpWithRes(L"stretch", w, h, hz));
     } else {
         g_cfg.dailyW = w; g_cfg.dailyH = h; g_cfg.dailyHz = hz;
         AppendLogLine(Fmt(L"[i] 回到日常 %ux%u …", w, h));
-        RunOp(L"daily");
+        RunOp(OpWithRes(L"daily", w, h, hz));
     }
 }
 
@@ -2563,14 +2707,30 @@ static void OnCommand(int id, int code)
     case IDM_M_ELEVATE: id = IDC_BTN_ELEVATE; break;
     case IDM_M_LOG:     ShowLogWindow();      return;
     case IDM_M_SETTINGS: ShowSettingsWindow(); return;
+    case IDM_M_SAVE:      RunOp(L"save");      return;
+    case IDM_M_EMERGENCY: RunOp(L"emergency"); return;
     case IDM_ABOUT:     ShowAbout();          return;
-    case IDM_EXIT:      PostMessageW(g_hwnd, WM_CLOSE, 0, 0); return;
+    case IDM_EXIT:      ExitApp();            return;
     default: break;
     }
 
     switch (id) {
-    case IDC_BTN_TOGGLE:    ShowPresetMenu(true,  hBtnToggle);    break;
-    case IDC_BTN_DAILY:     ShowPresetMenu(false, hBtnDailyBack); break;
+    case IDC_BTN_TOGGLE:
+        // 已在拉伸模式时再弹菜单只会让人疑惑，指个路就好；
+        // 想换一档拉伸分辨率，点右卡的「真实拉伸」偏好列表即可
+        if (g_mode == L"stretch") {
+            AppendLogLine(L"[i] 当前已是拉伸模式。要换一档分辨率，请点右侧「真实拉伸」偏好列表。");
+            break;
+        }
+        ShowPresetMenu(true,  hBtnToggle);
+        break;
+    case IDC_BTN_DAILY:
+        if (g_mode == L"daily") {
+            AppendLogLine(L"[i] 当前已是日常模式。");
+            break;
+        }
+        ShowPresetMenu(false, hBtnDailyBack);
+        break;
     case IDC_BTN_SETTINGS:  ShowSettingsWindow(); break;
     case IDC_BTN_NVCP:      RunOp(L"nvcp"); break;
     case IDC_BTN_MENU:      ShowAppMenu(hBtnMenu); break;
@@ -2580,7 +2740,6 @@ static void OnCommand(int id, int code)
         break;
 
     case IDC_BTN_SAVECFG: {
-        SyncCfgFromUI();
         std::wstring err;
         if (SaveCfg(g_cfg, err)) {
             AppendLogLine(Fmt(L"[OK] 设置已保存到 %s", g_paths.cfg.wstring().c_str()));
@@ -2602,23 +2761,13 @@ static void OnCommand(int id, int code)
         break;
     }
 
-    case IDC_BTN_CLEARLOG: SetWndText(hLog, L""); SyncLogScroll(); break;
-    case IDC_BTN_COPYLOG: {
-        std::wstring t = GetWndText(hLog);
-        if (OpenClipboard(g_hwnd)) {
-            EmptyClipboard();
-            size_t bytes = (t.size() + 1) * sizeof(wchar_t);
-            HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
-            if (g) {
-                memcpy(GlobalLock(g), t.c_str(), bytes);
-                GlobalUnlock(g);
-                SetClipboardData(CF_UNICODETEXT, g);
-            }
-            CloseClipboard();
-            AppendLogLine(L"[i] 日志已复制到剪贴板。");
-        }
+    case IDC_BTN_CLEARLOG:
+        ClearLogText();
         break;
-    }
+    case IDC_BTN_COPYLOG:
+        CopyLogText();
+        AppendLogLine(L"[i] 日志已复制到剪贴板。");
+        break;
 
     // 点偏好列表里的某一条 = 直接切到那条分辨率（和从弹出菜单里选是同一个动作）
     case IDC_LB_STRETCH:
@@ -2648,10 +2797,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ThemeDarkScroll(hLbDaily);
         ThemeDarkScroll(hLog);
         FontAll();
-        SyncUIToCfg();
         Layout();
         TrayAdd();
-        AppendLogLine(L"==== 赛琳娜真实拉伸 1.0 · 显示模式切换 ====");
+        AppendLogLine(Fmt(L"==== %s · 显示模式切换 ====", APP_TITLE_STR_W));
         AppendLogLine(Fmt(L"程序目录: %s", g_paths.dir.wstring().c_str()));
         AppendLogLine(Fmt(L"拉伸目标: %ux%u  输出到 %s",
                           g_cfg.stretchW, g_cfg.stretchH,
@@ -2707,6 +2855,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
 
+    case WM_APP_REFRESH:
+        g_refreshBusy = false;
+        ApplyRefresh((RefreshResult*)lp);
+        return 0;
+
     case WM_APP_DONE: {
         int rc = (int)wp;
         SetBusy(false);
@@ -2734,7 +2887,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (g_autoExit) {
             if (rc != EXIT_OK)
-                MessageBoxW(hwnd, txt, L"赛琳娜真实拉伸", MB_ICONWARNING | MB_OK);
+                MessageBoxW(hwnd, txt, APP_NAME_STR_W, MB_ICONWARNING | MB_OK);
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
         return 0;
@@ -2805,27 +2958,47 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         RECT rc;
         GetClientRect(hwnd, &rc);
 
-        // 双缓冲：先画到内存 DC，再一次性贴上去（消除闪烁）
-        HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
-        HGDIOBJ oldBmp = SelectObject(mem, bmp);
+        // 合成缓存：壁纸 + 压暗层 + 卡片 + 控件描边这些「父窗口底」只画一次，
+        // 存进 g_compDC。之后 hover 按钮、复选框翻转这类小面积失效，
+        // WM_PAINT 只需要把 ps.rcPaint 对应的那块从缓存里贴出来，
+        // 不再每次都 StretchBlt 整张壁纸（HALFTONE 拉伸是这里最贵的操作）。
+        if (!g_compDC || g_compW != rc.right || g_compH != rc.bottom || g_compDirty) {
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            SelectObject(mem, bmp);   // 缓存 DC 长期持有 bmp，oldBmp 无需恢复
+            PaintWallpaper(mem, rc);      // 壁纸 + 压暗层
+            PaintCards(hwnd, mem);        // 半透明卡片 + 描边
+            CacheBackdrop(mem, rc.right, rc.bottom);   // 给自绘按钮/单元格当底
+            if (g_compDC) { DeleteDC(g_compDC); g_compDC = nullptr; }
+            if (g_compBmp) { DeleteObject(g_compBmp); g_compBmp = nullptr; }
+            g_compDC  = mem;
+            g_compBmp = bmp;
+            g_compW   = rc.right;
+            g_compH   = rc.bottom;
+            g_compDirty = false;
+            // mem 选中的就是 bmp，缓存 DC 一直持有它；oldBmp 不用恢复（DC 即将长期保留）
+        }
 
-        PaintWallpaper(mem, rc);      // 壁纸 + 压暗层
-        PaintCards(hwnd, mem);        // 半透明卡片
-        CacheBackdrop(mem, rc.right, rc.bottom);   // 给自绘复选框留底
+        BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
+               ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
+               g_compDC, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
 
-        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
-
-        SelectObject(mem, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(mem);
         EndPaint(hwnd, &ps);
         return 0;
     }
 
     case WM_CLOSE:
-        TrayRemove();
-            DestroyWindow(hwnd);
+        // 点 X / Alt+F4 只是收到托盘，程序继续在后台待命（托盘菜单 -> 退出 才真正退出）
+        if (!g_autoExit && g_trayAdded) {
+            ShowWindow(hwnd, SW_HIDE);
+            static bool hinted = false;
+            if (!hinted) {
+                hinted = true;
+                AppendLogLine(L"[i] 已最小化到托盘。右键托盘图标选「退出」才会真正关闭程序。");
+            }
+            return 0;
+        }
+        ExitApp();
         return 0;
 
     case WM_DESTROY:
@@ -2845,6 +3018,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_wallBmp) DeleteObject(g_wallBmp);
         if (g_scrimBmp) DeleteObject(g_scrimBmp);
         if (g_backBmp) DeleteObject(g_backBmp);
+        if (g_compDC)  DeleteDC(g_compDC);
+        if (g_compBmp) DeleteObject(g_compBmp);
         PostQuitMessage((int)g_result);
         return 0;
 
@@ -3011,8 +3186,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
     if (defH > screenH) defH = screenH > Sc(660) ? screenH : Sc(660);
 
     HWND hwnd = CreateWindowExW(0, L"DisplaySwitchWnd",
-                                g_autoExit ? L"赛琳娜真实拉伸 1.0 - 正在执行操作"
-                                           : L"赛琳娜真实拉伸 1.0",
+                                g_autoExit ? Fmt(L"%s - 正在执行操作", APP_TITLE_STR_W).c_str()
+                                           : APP_TITLE_STR_W,
                                 WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT, defW, defH,
                                 nullptr, nullptr, inst, nullptr);
