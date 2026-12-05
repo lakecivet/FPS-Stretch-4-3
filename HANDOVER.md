@@ -54,7 +54,7 @@ src/
 ├─ version.h            ← 版本号，改版本只动这里（所有标题/托盘都引用宏，别再硬编码）
 ├─ gui.rc / cli.rc      ← 资源：清单、图标、VERSIONINFO、壁纸 PNG(102)、界面图标(201~204)
 ├─ icon.ico             ← 脚本生成，别手改
-├─ wallpaper.png        ← 界面壁纸源图（PNG 编进 exe；wallpaper.bmp 是换图用的母本）
+├─ wallpaper.png        ← 界面壁纸（PNG 编进 exe，它本身就是换图母本；改图直接替换它）
 └─ icons/*.bin          ← 界面小图标，脚本生成，别手改
 tests/
 └─ test_core.cpp        ← core 纯逻辑单测（ParsePreset/MatchesAnyPreset/QuoteArg/Fmt/TrimW）

@@ -34,3 +34,6 @@ Desktop.ini
 # ===== 编译产物：二进制统一放 Releases，不占仓库历史 =====
 /DisplaySwitch.exe
 /DisplaySwitchCLI.exe
+
+# 本地回收目录（软删除的旧文件，不进仓库）
+/_trash_*/
